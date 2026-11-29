@@ -33,6 +33,8 @@ It shows how agents can take part in lending while the rules, the guardrails and
 | | `conductor-setup` | One-shot: loads the workflow and task definitions into Conductor | — | `conductor` |
 | | `conductor-entry` | Starts workflows for channels and officers, with their API keys | — | `conductor` |
 | | `conductor-intake` | The intake workflow's worker | — | `conductor` |
+| | `conductor-eligibility` | The eligibility workflow's worker | — | `conductor` |
+| | `conductor-registration` | The registration workflow's worker | — | `conductor` |
 
 ## 2. Quick start
 
@@ -198,7 +200,7 @@ flowchart LR
 | Network | Internal | Members |
 |---|---|---|
 | `fineract-db` | yes | Fineract, its database |
-| `core` | yes | Fineract and its API clients: web app, worker, bootstrap, MCP servers |
+| `core` | yes | Fineract and its API clients: web app, worker, bootstrap, MCP servers, Conductor's eligibility and registration workers |
 | `lightning-db` | yes | Lightning, its setup jobs, its database |
 | `openfn` | yes | Lightning, worker, gateway, bootstrap |
 | `llm` | yes | Ollama, its download job, the worker |
@@ -218,7 +220,7 @@ Every service also runs with a read-only file system, no Linux capabilities, no 
 
 ### 3.6 The commercial flow on Conductor
 
-With `--profile conductor`, the opportunity workflows also run on [Conductor OSS](https://conductor-oss.org), to compare the two engines on the same flow ([agentic-banking-conductor](../agentic-banking-conductor/README.md)). So far: intake. Both engines run against the same LOS and Fineract, as the same LOS callers and Fineract users, with the same rules, so a channel or an officer gets the same answers from either; only the way in and the run history differ.
+With `--profile conductor`, the opportunity workflows also run on [Conductor OSS](https://conductor-oss.org), to compare the two engines on the same flow ([agentic-banking-conductor](../agentic-banking-conductor/README.md)). So far: intake, eligibility and registration. Both engines run against the same LOS and Fineract, as the same LOS callers and Fineract users, with the same rules, so a channel or an officer gets the same answers from either; only the way in and the run history differ.
 
 ```mermaid
 flowchart LR
@@ -229,17 +231,20 @@ flowchart LR
   nginx -->|"/i/"| entry[conductor-entry]
   entry -->|"start, wait"| server
   server --> cdb[(conductor-db)]
-  worker[conductor-intake] -->|poll, results| server
-  worker -->|"intake token"| los[LOS]
+  worker[conductor-intake, -eligibility,<br/>-registration] -->|poll, results| server
+  worker -->|"each workflow's token"| los[LOS]
+  worker -->|"agent-eligibility,<br/>agent-registration"| fineract[(Fineract)]
 ```
 
 - **One task per OpenFn job**, with the job's code: each task gets the state the one before returned, as in OpenFn. Retries are off, as in OpenFn; each task has its job's time limits, and a task no worker picks up within 60 seconds times the workflow out
-- **One worker per workflow**, each with only its own credentials and networks (`conductor-intake`: the LOS's intake token, on `los-api`). OpenFn's single worker receives every workflow's credentials from Lightning
-- **The entry** (`conductor-entry`) starts workflows: Conductor OSS has no authentication, so channels and officers call `/i/<workflow>` with the same API keys as Lightning's webhooks, and get the same replies (4.10)
+- **One worker per workflow**, each with only its own credentials and networks: `conductor-intake` the LOS's intake token, on `los-api`; `conductor-eligibility` and `conductor-registration` their LOS token and their Fineract user (`agent-eligibility`, `agent-registration`, with the same roles as for OpenFn), on `los-api` and `core`. OpenFn's single worker receives every workflow's credentials from Lightning
+- **The CURP image stays out of Conductor**: registration's first task passes the document's id only, and the task that attaches the image in Fineract fetches it from the LOS itself. Conductor keeps every task's input and output, and shows them in a UI without a login; OpenFn passes the image through its run data instead (7.4)
+- **Fineract's self-signed certificate** is accepted by the Fineract client only (its own TLS agent, `FINERACT_SKIP_TLS_VERIFY`); the workers' other calls check certificates as usual
+- **The entry** (`conductor-entry`) starts workflows: Conductor OSS has no authentication, so channels and officers call `/i/<workflow>` with the same API keys as Lightning's webhooks, and get the same replies (4.10). Inside the sandbox, on the `conductor` network, Conductor's API has no authentication either (7.4)
 - **The UI on 8100 is read-only**: the container's nginx ([conductor/nginx/default.conf](conductor/nginx/default.conf)) passes only GET requests to the API, and refuses the GETs that change something (polling for a task, the scheduler's and the server's admin) and any path with parameters (`;`). Conductor's own port is not published
 - **The server** (3.34, Postgres only: no Redis or Elasticsearch) reaches only its database; JavaScript in a workflow cannot reach Java (`CONDUCTOR_APP_GRAALJS_RESTRICTEDHOSTACCESS`); one evaluation of a workflow runs at a time, locked in Postgres
 
-Measured in November 2026 on the laptop of 4.9: the profile uses about 0.6 GB (the server 400 MiB, its database 100 MiB, the entry and a worker 30 to 50 MiB each), and the server starts in about 45 seconds. Idle, the server and its database take about 10% of a CPU core each, polling their queues; Lightning idles below 1%.
+Measured in November 2026 on the laptop of 4.9: the profile uses about 0.65 GB (the server 400 MiB, its database 100 MiB, the entry and each worker 30 to 50 MiB), and the server starts in about 45 seconds. Idle, the server and its database take about 10% of a CPU core each, polling their queues; Lightning idles below 1%.
 
 ## 4. Using it
 
@@ -440,6 +445,20 @@ The answer is the one 4.3 describes, with the workflow's id in `meta`:
 
 Every outcome of 4.3 is the same on both engines, and the LOS records the same stage, reason code and note (checked in November 2026 with one lead of each outcome on each engine). Without the key, or with the officers', the entry answers 401. The run is at http://localhost:8100 (Executions), with each task's input, output and logs.
 
+### 4.11 Eligibility and registration on Conductor
+
+The same requests as in 4.4 and 4.7, to Conductor's entry instead of Lightning's webhooks, with the officers' key:
+
+```bash
+KEY=$(grep '^OPENFN_OFFICER_API_KEY=' .env | cut -d= -f2-)
+ID=<id of an opportunity in qualifying>
+curl -s -X POST localhost:8100/i/eligibility -H "x-api-key: $KEY" -H 'Content-Type: application/json' -d "{\"opportunity_id\": \"$ID\"}"
+ID=<id of a qualified opportunity>
+curl -s -X POST localhost:8100/i/registration -H "x-api-key: $KEY" -H 'Content-Type: application/json' -d "{\"opportunity_id\": \"$ID\"}"
+```
+
+The answers are the ones 4.4 and 4.7 describe, with the workflow's id in `meta`. Checked in November 2026 with each case on each engine (the states built through the LOS's officer API): eligibility's `advance`, `request_data`, `not_eligible` (currency, amount, and an application already pending for a client registered in the same run), `not_qualifying` and an unknown id; registration's `registered`, a second registration (`not_qualified`), `not_qualified`, `identity_not_checked`, `invalid` (currency) and `needs_review` (`phone_in_use`). Both engines gave the same answers and left the same stage and reason in the LOS; in Fineract, Conductor's registration left the client with the CURP image under Documents, the loan application pending approval and the note for Credit. With the channels' key, the entry answers 401.
+
 ## 5. Operating
 
 **Health and logs**: `docker compose ps` and `docker compose logs -f <service>`. The OpenFn jobs' own output (`console.log`) is in Lightning's run view, not in the worker's logs. The Conductor workers' lines are in both: each task's logs in Conductor's UI, and `docker compose logs conductor-<workflow>`.
@@ -553,7 +572,7 @@ This is a local evaluation sandbox. The model below says what protects what toda
 | Spoofed callbacks or agent calls | `X-OpenFn-Secret` on the gateway callbacks; a bearer token per agent runner; an API key on the Lightning webhook triggers, one for the loan triggers, one for intake and one for officers' eligibility, identity, assessment and registration requests (`[REDACTED]` in run data); a token per LOS caller | — |
 | Someone on the host uses Conductor's API to start, change or claim work (`--profile conductor`) | Its port is not published; on `CONDUCTOR_PORT`, nginx passes only GET requests to the API and refuses polling for tasks, admin and path parameters (`;`); workflows start only through `conductor-entry`, with the channels' or officers' key | Reading: anyone on the host can read every workflow's input and output in the UI (7.4) |
 | Workflow JavaScript reaches the server's Java (GHSA-77c4-x563-ccgr) | Conductor 3.34 with `CONDUCTOR_APP_GRAALJS_RESTRICTEDHOSTACCESS`; the sandbox's workflows use no JavaScript; definitions cannot be changed from the published port | — |
-| A compromised Conductor worker | Each workflow's worker holds only its own LOS token (and later its own Fineract login) and joins only the networks of the services it calls, checked in CI | What that workflow's LOS caller may do (3.3) |
+| A compromised Conductor worker | Each workflow's worker holds only its own LOS token and, for eligibility and registration, its own Fineract login, and joins only the networks of the services it calls, checked in CI: it cannot read another worker's credentials | Conductor's API has no authentication on the `conductor` network (7.4): it can start any workflow, registration included, without the officers' key, and claim and answer other workflows' tasks, so the other workers act on what it sends, with their own credentials and within their roles |
 | Exhausted memory or processes | Memory and process limits; one case at a time per agent with a timeout; the 15-minute stall check | — |
 | Supply chain | Images pinned by tag or digest, Pi from a lockfile, OpenFn adaptors pinned to exact versions and built into the worker image from a lockfile (both checked in CI), Renovate updates, images built in CI | — |
 
@@ -566,10 +585,11 @@ This is a local evaluation sandbox. The model below says what protects what toda
 - **People share one LOS token** (`LOS_OFFICER_TOKEN`), so the LOS records the name in `X-Actor` as sent. The trail still shows the change came with the officer token (`officer:<name>`)
 - **The webhook API key is set through Lightning's internal functions** (`lightning-webhook-auth`), as Lightning has no API for it: a Lightning upgrade that changes them makes the job, and so `up`, fail. On a new sandbox the triggers are open for the few seconds before the job's first run
 - **The bureau check is simulated**: the assessment's bureau result comes from the CURP's last character, not from a bureau. A real connector, with its consent evidence, replaces one job
-- **No TLS between services**, and Fineract's self-signed certificate is not verified
+- **No TLS between services**, and Fineract's self-signed certificate is not verified (by the OpenFn jobs, and by Conductor's Fineract client only)
 - **Application data and the callback secret are stored in Lightning's run data** (the webhook bodies), and so are identity document images, which pass through it from the LOS to the vision model and to Fineract. Lightning can erase run data per project, which would also affect every workflow's history
 - **The OpenFn worker can stop claiming runs after a reconnect** (a ws-worker bug, still in 1.30.0): a watchdog restarts it after 20 minutes without output. Cases submitted meanwhile turn `FAILED` and must be submitted again
 - **Agents can reach each other's runners** on `agents-llm` / `openfn-agents`; each runner requires its own token
+- **Conductor's API needs no login inside the sandbox** (`--profile conductor`): on the `conductor` network, the entry, the setup job and every worker can start, stop or change any workflow and claim or answer any task. Only the published port is limited (read-only, and workflows start through the entry with a key). So each worker's credentials are its own, but its workflows are not protected from another worker: one that is compromised can start a registration, or answer a task so that the next one acts on forged data. OpenFn's single worker holds every workflow's credentials at once. Limiting each worker to its own task types would take an authenticating proxy in front of Conductor's API
 - **Conductor's UI needs no login** (`--profile conductor`): Conductor OSS has no authentication. The UI is read-only, but anyone on the host can read every workflow's input and output there, which hold applicants' names, CURPs and phone numbers. Lightning's UI requires a login
 
 ### 7.5 Measured agent reliability
