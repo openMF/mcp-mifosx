@@ -14,6 +14,10 @@
 // Environment:
 //   CONDUCTOR_URL              http://conductor:8080
 //   LOS_URL, LOS_TOKEN         the LOS and this workflow's caller token
+//   FINERACT_URL, FINERACT_USERNAME, FINERACT_PASSWORD
+//                              Fineract and this workflow's service user (a job that needs it)
+//   FINERACT_TENANT (default), FINERACT_OFFICE_ID (1), FINERACT_PRODUCT_SHORT_NAME (AGPL)
+//   FINERACT_SKIP_TLS_VERIFY   true for the sandbox's self-signed certificate (Fineract calls only)
 //   WORKER_CONCURRENCY         tasks of each type run at a time (default 2)
 //   WORKER_POLL_INTERVAL_MS    between polls when idle (default 500)
 //   WORKER_DRAIN_SECONDS       on stop, how long to wait for work in flight
@@ -28,7 +32,7 @@
 // be lost, after a finished job: the workflow then fails and is asked again.
 import { createConductorClient, TaskManager } from "@io-orkes/conductor-javascript";
 
-import { bearerClient } from "./http.mjs";
+import { bearerClient, fineractClient } from "./http.mjs";
 import { loadDefinitions } from "./setup.mjs";
 
 const NAME = /^[a-z]+$/;
@@ -59,6 +63,15 @@ function required(env, key) {
 /** The clients a job may ask for (its `needs`), built from the environment, bound to a task's deadline. */
 export const CLIENTS = {
   los: (env, signal) => bearerClient(required(env, "LOS_URL"), required(env, "LOS_TOKEN"), { signal }),
+  fineract: (env, signal) => fineractClient(required(env, "FINERACT_URL"), {
+    username: required(env, "FINERACT_USERNAME"),
+    password: required(env, "FINERACT_PASSWORD"),
+    tenant: env.FINERACT_TENANT || "default",
+    officeId: Number(env.FINERACT_OFFICE_ID || 1),
+    productShortName: env.FINERACT_PRODUCT_SHORT_NAME || "AGPL",
+    skipTlsVerify: env.FINERACT_SKIP_TLS_VERIFY === "true",
+    signal,
+  }),
 };
 
 /** The context a job's task gets: the clients it needs, and nothing else, bound to the task's deadline. */

@@ -147,7 +147,18 @@ test("after_completion asks for JSON", async () => {
 });
 
 test("keys: each route's key is required, and short ones are refused", () => {
-  assert.deepEqual(keysFromEnv({ ENTRY_INTAKE_API_KEY: KEYS.intake }), { intake: KEYS.intake });
-  assert.throws(() => keysFromEnv({}), /ENTRY_INTAKE_API_KEY/);
-  assert.throws(() => keysFromEnv({ ENTRY_INTAKE_API_KEY: "short" }), /at least 32/);
+  const env = { ENTRY_INTAKE_API_KEY: KEYS.intake, ENTRY_OFFICER_API_KEY: KEYS.officer };
+  assert.deepEqual(keysFromEnv(env), { intake: KEYS.intake, officer: KEYS.officer });
+  assert.throws(() => keysFromEnv({ ENTRY_OFFICER_API_KEY: KEYS.officer }), /ENTRY_INTAKE_API_KEY/);
+  assert.throws(() => keysFromEnv({ ENTRY_INTAKE_API_KEY: KEYS.intake }), /ENTRY_OFFICER_API_KEY/);
+  assert.throws(() => keysFromEnv({ ...env, ENTRY_OFFICER_API_KEY: "short" }), /at least 32/);
+});
+
+test("eligibility and registration take the officers' key, not the channels'", async () => {
+  for (const route of ["eligibility", "registration"]) {
+    assert.equal((await post(`/i/${route}`, { opportunity_id: "x" }, KEYS.intake))[0], 401);
+    assert.equal((await post(`/i/${route}`, { opportunity_id: "x" }, KEYS.officer))[0], 201);
+  }
+  assert.deepEqual(conductor.requests.map((r) => r.path),
+    ["/api/workflow/execute/opportunity_eligibility/1", "/api/workflow/execute/opportunity_registration/1"]);
 });
