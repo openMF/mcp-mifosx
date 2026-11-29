@@ -55,7 +55,7 @@ Complete list of all 66 tools organized by domain. Each entry shows the tool nam
 | `close_savings_account` | Close a savings account | `account_id: int` | — |
 | `deposit` | Deposit into savings | `account_id: int`, `amount: float` | — |
 | `withdraw` | Withdraw from savings | `account_id: int`, `amount: float` | — |
-| `apply_savings_charge` | Apply a charge/fee | `account_id: int`, `amount: float` | `charge_id: int=1` |
+| `apply_savings_charge` | Apply a charge/fee | `account_id: int`, `amount: float` | `charge_id: int` (left out: lists the savings charges) |
 | `calculate_and_post_interest` | Post accrued interest | `account_id: int` | — |
 
 ## Domain: `groups` (8 tools)
