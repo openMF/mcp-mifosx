@@ -264,7 +264,9 @@ workflows:
                 doc.registrationEntity = firstText(json, 'registrationEntity', 'entidad', 'entidadRegistro');
                 const issue = firstText(json, 'issueDate', 'fechaEmision', 'fecha', 'date');
                 if (issue && /^\d{4}-\d{2}-\d{2}/.test(issue.trim())) doc.issueDate = issue.trim().slice(0, 10);
-                doc.civilRegistryVerified = json.civilRegistryVerified === true;
+                // The model's own true or false stands: the phrases below decide
+                // only without one (its answer may quote them from the prompt)
+                if (typeof json.civilRegistryVerified === 'boolean') doc.civilRegistryVerified = json.civilRegistryVerified;
                 if (json.confidence != null) doc.confidence = Number(json.confidence);
               } catch (e) {
                 console.log('Vision JSON parse failed, using text fallbacks:', e.message);
@@ -284,8 +286,8 @@ workflows:
                 const month = m && MONTHS_ES[m[2].toLowerCase()];
                 if (month) doc.issueDate = `${m[3]}-${String(month).padStart(2, '0')}-${m[1].padStart(2, '0')}`;
               }
-              if (!doc.civilRegistryVerified && /CURP\s+Certificada/i.test(cleaned) && /verificada\s+con\s+el\s+Registro\s+Civil/i.test(cleaned)) {
-                doc.civilRegistryVerified = true;
+              if (typeof doc.civilRegistryVerified !== 'boolean') {
+                doc.civilRegistryVerified = /CURP\s+Certificada/i.test(cleaned) && /verificada\s+con\s+el\s+Registro\s+Civil/i.test(cleaned);
               }
               return doc;
             };
@@ -520,8 +522,10 @@ workflows:
             // Evidence gate: the runner reports the tools the agent really called. A
             // small model may skip the lookup and invent a history; its answer then
             // rests on nothing, stricter or not. "No client found" (a new applicant)
-            // comes back as a tool error, so any lookup call counts here.
-            const calls = reply.tool_calls || [];
+            // comes back as a tool error, so any lookup call counts here. Only a
+            // list of calls, each with a tool's name, is read: another shape shows
+            // no lookup.
+            const calls = Array.isArray(reply.tool_calls) ? reply.tool_calls.filter(t => t && typeof t.tool === 'string') : [];
             const lookups = calls.filter(t => t.tool === 'get_client_accts' || t.tool === 'search_clients');
             if (!lookups.length) return fallback('the agent did not look the applicant up in Fineract');
 
@@ -1459,7 +1463,9 @@ workflows:
                 doc.registrationEntity = firstText(json, 'registrationEntity', 'entidad', 'entidadRegistro');
                 const issue = firstText(json, 'issueDate', 'fechaEmision', 'fecha', 'date');
                 if (issue && /^\d{4}-\d{2}-\d{2}/.test(issue.trim())) doc.issueDate = issue.trim().slice(0, 10);
-                doc.civilRegistryVerified = json.civilRegistryVerified === true;
+                // The model's own true or false stands: the phrases below decide
+                // only without one (its answer may quote them from the prompt)
+                if (typeof json.civilRegistryVerified === 'boolean') doc.civilRegistryVerified = json.civilRegistryVerified;
                 if (json.confidence != null) doc.confidence = Number(json.confidence);
               } catch (e) {
                 console.log('Vision JSON parse failed, using text fallbacks:', e.message);
@@ -1479,8 +1485,8 @@ workflows:
                 const month = m && MONTHS_ES[m[2].toLowerCase()];
                 if (month) doc.issueDate = `${m[3]}-${String(month).padStart(2, '0')}-${m[1].padStart(2, '0')}`;
               }
-              if (!doc.civilRegistryVerified && /CURP\s+Certificada/i.test(cleaned) && /verificada\s+con\s+el\s+Registro\s+Civil/i.test(cleaned)) {
-                doc.civilRegistryVerified = true;
+              if (typeof doc.civilRegistryVerified !== 'boolean') {
+                doc.civilRegistryVerified = /CURP\s+Certificada/i.test(cleaned) && /verificada\s+con\s+el\s+Registro\s+Civil/i.test(cleaned);
               }
               return doc;
             };
@@ -2087,8 +2093,9 @@ workflows:
               return fallback(`unexpected recommendation: ${answer.recommendation}`);
             }
             // Evidence gate: "no client found" (a new applicant) comes back as a tool
-            // error, so any lookup call counts
-            const calls = reply.tool_calls || [];
+            // error, so any lookup call counts. Only a list of calls, each with a
+            // tool's name, is read: another shape shows no lookup
+            const calls = Array.isArray(reply.tool_calls) ? reply.tool_calls.filter(t => t && typeof t.tool === 'string') : [];
             if (!calls.some(t => t.tool === 'get_client_accts' || t.tool === 'search_clients')) {
               return fallback('the agent did not look the applicant up in Fineract');
             }

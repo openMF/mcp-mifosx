@@ -36,18 +36,19 @@ INTERNAL_NETWORKS = {
              "conductor-eligibility", "conductor-registration"},
     "lightning-db": {"lightning-db", "lightning", "lightning-setup", "lightning-webhook-auth"},
     "openfn": {"lightning", "lightning-worker", "bootstrap", "gateway"},
-    "llm": {"ollama", "ollama-pull", "lightning-worker"},
+    "llm": {"ollama", "ollama-pull", "lightning-worker", "conductor-identity"},
     "agents-llm": {"ollama", "agent-*"},
-    "openfn-agents": {"lightning-worker", "agent-*"},
+    "openfn-agents": {"lightning-worker", "agent-*", "conductor-assessment"},
     "los": {"los-db", "los"},
-    "los-api": {"los", "lightning-worker", "conductor-intake", "conductor-eligibility", "conductor-registration"},
+    "los-api": {"los", "lightning-worker", "conductor-intake", "conductor-eligibility", "conductor-registration",
+                "conductor-identity", "conductor-assessment"},
     # Conductor (--profile conductor): the server reaches only its database
     # and the services on `conductor`; every call to the LOS, Fineract, Ollama
     # or an agent goes through a worker, which joins only the networks of the
     # services its workflow calls (each listed by name, not by pattern).
     "conductor-db": {"conductor-db", "conductor"},
     "conductor": {"conductor", "conductor-setup", "conductor-entry", "conductor-intake",
-                  "conductor-eligibility", "conductor-registration"},
+                  "conductor-eligibility", "conductor-registration", "conductor-identity", "conductor-assessment"},
 }
 
 # The only networks with a route outside Docker, and the services allowed on
@@ -60,7 +61,7 @@ OUTER_NETWORKS = {
     "conductor-edge": {"conductor"},
     "llm-egress": {"ollama"},
     # Only with docker-compose.host-ollama.yml: an Ollama server on the host.
-    "host-ollama": {"lightning-worker"},
+    "host-ollama": {"lightning-worker", "conductor-identity"},
 }
 
 

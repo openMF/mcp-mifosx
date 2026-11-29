@@ -14,7 +14,8 @@
 //                      once the workflow has finished; 504 {"error": "timeout", ...} when it
 //                      outlasts the reply deadline (30 s) and goes on; 500 with meta.state
 //                      "failed" when it fails
-//   at_once            202 {"workflow_id"}: the result is recorded in the LOS
+//   at_once            200 {"workflow_id"} at once (Lightning: 200 {"work_order_id"});
+//                      the result is recorded in the LOS
 //   401 without the route's key, 404 for an unknown workflow, 502 when
 //   Conductor refuses ("conductor_error") or does not answer ("conductor_unavailable"),
 //   with Conductor's status in the entry's log only
@@ -29,6 +30,10 @@ export const ROUTES = {
   intake: { workflow: "opportunity_intake", version: 1, key: "intake", reply: "after_completion" },
   eligibility: { workflow: "opportunity_eligibility", version: 1, key: "officer", reply: "after_completion" },
   registration: { workflow: "opportunity_registration", version: 1, key: "officer", reply: "after_completion" },
+  // The vision model and the decision agent take minutes: answered at once, the
+  // result recorded in the LOS, as Lightning's webhooks for these two do
+  identity: { workflow: "opportunity_identity", version: 1, key: "officer", reply: "at_once" },
+  assessment: { workflow: "opportunity_assessment", version: 1, key: "officer", reply: "at_once" },
 };
 
 const KEY_VARIABLES = { intake: "ENTRY_INTAKE_API_KEY", officer: "ENTRY_OFFICER_API_KEY" };
@@ -146,7 +151,8 @@ export function createEntry({ conductorUrl, keys, routes = ROUTES, waitSeconds =
   async function atOnce(route, input) {
     const workflowId = await conductor(`/api/workflow/${route.workflow}?version=${route.version}`, input,
       "text/plain, application/json");
-    return [202, { workflow_id: workflowId.trim() }];
+    // 200, as Lightning answers a webhook that replies before the run
+    return [200, { workflow_id: workflowId.trim() }];
   }
 
   return createServer(async (req, res) => {
