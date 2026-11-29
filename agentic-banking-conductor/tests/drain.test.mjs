@@ -55,8 +55,11 @@ test("a poll under way at the stop: its task runs and is reported before the wor
   // Stops polling even when an assertion below fails; the explicit stop stays the one tested
   t.after(() => manager.stopPolling());
   manager.startPolling();
-  await new Promise((resolve) => setTimeout(resolve, 150)); // the first poll is under way
-  assert.equal(polls, 1);
+  // Until the first poll has reached the stand-in (it answers 600 ms later), not
+  // a fixed wait: under load the SDK can take longer to send it
+  for (const end = Date.now() + 5000; polls < 1; await new Promise((resolve) => setTimeout(resolve, 10))) {
+    assert.ok(Date.now() < end, "the first poll reached the stand-in Conductor");
+  }
   await manager.stopPolling();
   events.push("stopped polling");
   const drained = await tracker.drained(5000);
