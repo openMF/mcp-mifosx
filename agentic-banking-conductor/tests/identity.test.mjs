@@ -101,6 +101,21 @@ test("request_document: unreadable, not certified, no issue date, or expired; it
   }
 });
 
+test("issue_date_unreadable: an impossible date, which Date.parse would move into the last 30 days", async () => {
+  const realNow = Date.now;
+  Date.now = () => Date.parse("2026-12-01T12:00:00Z"); // 2026-11-31 would be read as today, December 1
+  try {
+    const { o } = uploaded();
+    answer = read({ issueDate: "2026-11-31" });
+    const { result } = await run({ opportunity_id: o.id });
+    assert.deepEqual([result.decision, result.reasons], ["request_document",
+      [{ code: "issue_date_unreadable", detail: "issue date 2026-11-31 is not a calendar date" }]]);
+    assert.equal(o.stage, "documents");
+  } finally {
+    Date.now = realNow;
+  }
+});
+
 test("certification: the model's false stands though its answer quotes the phrases; without a true or false, the phrases decide", async () => {
   const quoted = 'It does not say "CURP Certificada: verificada con el Registro Civil".';
   const denied = uploaded().o;

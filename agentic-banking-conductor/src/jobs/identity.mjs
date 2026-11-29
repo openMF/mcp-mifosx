@@ -187,10 +187,13 @@ async function recordCheck(state, { los, log }) {
     if (extracted.civilRegistryVerified !== true) {
       reasons.push({ code: "not_certified", detail: "no 'CURP Certificada: verificada con el Registro Civil'" });
     }
-    const age = extracted.issueDate
-      ? Math.floor((Date.now() - Date.parse(`${extracted.issueDate}T00:00:00Z`)) / 86400000) : NaN;
+    // A calendar date only: Date.parse turns 2026-11-31 into December 1
+    const issued = extracted.issueDate ? Date.parse(`${extracted.issueDate}T00:00:00Z`) : NaN;
+    const calendarDate = Number.isFinite(issued) && new Date(issued).toISOString().slice(0, 10) === extracted.issueDate;
+    const age = calendarDate ? Math.floor((Date.now() - issued) / 86400000) : NaN;
     if (Number.isNaN(age) || age < 0) {
-      reasons.push({ code: "issue_date_unreadable", detail: extracted.issueDate ? `issue date ${extracted.issueDate} is in the future` : "no issue date could be read" });
+      reasons.push({ code: "issue_date_unreadable", detail: !extracted.issueDate ? "no issue date could be read"
+        : !calendarDate ? `issue date ${extracted.issueDate} is not a calendar date` : `issue date ${extracted.issueDate} is in the future` });
     } else if (age > MAX_ISSUE_AGE_DAYS) {
       reasons.push({ code: "expired", detail: `issued ${age} days ago (at most ${MAX_ISSUE_AGE_DAYS})` });
     }
