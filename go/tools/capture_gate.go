@@ -32,6 +32,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"net/url"
 	"os"
 	"sort"
 	"strconv"
@@ -158,8 +159,7 @@ func AssessImage(data []byte, filename string) (CaptureGateResult, error) {
 		return CaptureGateResult{}, fmt.Errorf("%w %q (empty image)", ErrUnreadableImage, filename)
 	}
 
-	luma := lumaGrid(img, bounds)
-	luma, outH, outW := analysisGrid(luma, h, w)
+	luma, outH, outW := analysisLuma(img, bounds, h, w)
 	signals := measureSignals(luma, outH, outW)
 	verdict, reasons := Decide(signals)
 	return CaptureGateResult{Verdict: verdict, Reasons: reasons, Signals: &signals}, nil
@@ -265,29 +265,43 @@ func captureGateOnUpload() bool {
 	return strings.EqualFold(os.Getenv("MIFOSX_CAPTURE_GATE_ON_UPLOAD"), "true")
 }
 
+// lumaAt returns the Rec. 709 luma of the pixel at (x, y) within bounds,
+// scaled to [0, 1].
+func lumaAt(img image.Image, bounds image.Rectangle, x, y int) float64 {
+	c := color.NRGBAModel.Convert(img.At(bounds.Min.X+x, bounds.Min.Y+y)).(color.NRGBA)
+	return 0.2126*float64(c.R)/255 +
+		0.7152*float64(c.G)/255 +
+		0.0722*float64(c.B)/255
+}
+
 // lumaGrid converts an image to a row-major luma grid in [0, 1].
 func lumaGrid(img image.Image, bounds image.Rectangle) []float64 {
 	w, h := bounds.Dx(), bounds.Dy()
 	luma := make([]float64, w*h)
 	for y := 0; y < h; y++ {
 		for x := 0; x < w; x++ {
-			c := color.NRGBAModel.Convert(img.At(bounds.Min.X+x, bounds.Min.Y+y)).(color.NRGBA)
-			luma[y*w+x] = 0.2126*float64(c.R)/255 +
-				0.7152*float64(c.G)/255 +
-				0.0722*float64(c.B)/255
+			luma[y*w+x] = lumaAt(img, bounds, x, y)
 		}
 	}
 	return luma
 }
 
-// analysisGrid resamples luma to the fixed analysis grid (aspect preserved,
-// max side AnalysisMaxSide) with bilinear interpolation.
-func analysisGrid(luma []float64, h, w int) ([]float64, int, int) {
+// analysisLuma resamples the image to the fixed analysis grid (aspect
+// preserved, max side AnalysisMaxSide) with bilinear interpolation, and
+// returns the grid together with its height and width.
+//
+// Luma is evaluated only at the source samples each output cell reads, so an
+// image near the pixel budget never materialises a full-resolution float
+// grid: an accepted 8000x8000 capture would otherwise allocate ~512 MB for a
+// grid that the downsample immediately reduces to 512x512. The interpolated
+// values are identical to resampling a fully materialised luma grid, since
+// each cell reads the same samples with the same weights.
+func analysisLuma(img image.Image, bounds image.Rectangle, h, w int) ([]float64, int, int) {
 	scale := float64(AnalysisMaxSide) / float64(max(h, w))
 	outH := max(roundHalfEven(float64(h)*scale), 16)
 	outW := max(roundHalfEven(float64(w)*scale), 16)
 	if outH == h && outW == w {
-		return luma, h, w
+		return lumaGrid(img, bounds), h, w
 	}
 
 	yy := linspace(0, float64(max(h-1, 1)), outH)
@@ -302,10 +316,10 @@ func analysisGrid(luma []float64, h, w int) ([]float64, int, int) {
 			x1 := min(x0+1, w-1)
 			wx := xx[ox] - float64(x0)
 
-			tl := luma[y0*w+x0]
-			tr := luma[y0*w+x1]
-			bl := luma[y1*w+x0]
-			br := luma[y1*w+x1]
+			tl := lumaAt(img, bounds, x0, y0)
+			tr := lumaAt(img, bounds, x1, y0)
+			bl := lumaAt(img, bounds, x0, y1)
+			br := lumaAt(img, bounds, x1, y1)
 			out[oy*outW+ox] = tl*(1-wy)*(1-wx) + tr*(1-wy)*wx +
 				bl*wy*(1-wx) + br*wy*wx
 		}
@@ -590,7 +604,7 @@ func (r *Registry) RegisterNativeCaptureTools() {
 
 				fields := map[string]string{"name": name, "description": description}
 				resp, upErr := r.Fineract.DoMultipartUpload(
-					"POST", fmt.Sprintf("clients/%s/documents", clientID), fields, data, filename)
+					"POST", fmt.Sprintf("clients/%s/documents", url.PathEscape(clientID)), fields, data, filename)
 				if upErr != nil {
 					return mcp.NewToolResultError(fmt.Sprintf("%v\nDetails: %s", upErr, string(resp))), nil
 				}
@@ -599,6 +613,11 @@ func (r *Registry) RegisterNativeCaptureTools() {
 					// the response so every gated upload stays traceable.
 					var out map[string]any
 					if json.Unmarshal(resp, &out) == nil {
+						// A JSON null body decodes to a nil map; seed it so
+						// the verdict still reaches the caller.
+						if out == nil {
+							out = map[string]any{}
+						}
 						out["capture_gate"] = map[string]any{
 							"verdict": gate.Verdict, "reasons": gate.Reasons, "signals": gate.Signals,
 						}

@@ -339,11 +339,23 @@ func TestUploadClientDocumentGatedFlow(t *testing.T) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		defer file.Close()
+		defer func() {
+			if err := file.Close(); err != nil {
+				t.Errorf("closing uploaded file: %v", err)
+			}
+		}()
 		gotFilename = header.Filename
-		gotContent, _ = io.ReadAll(file)
+		content, err := io.ReadAll(file)
+		if err != nil {
+			// A failed read must not be reported as a successful upload.
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		gotContent = content
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"officeId":1,"clientId":42,"resourceId":99}`)
+		if _, err := fmt.Fprint(w, `{"officeId":1,"clientId":42,"resourceId":99}`); err != nil {
+			t.Errorf("writing upload response: %v", err)
+		}
 	}))
 	defer srv.Close()
 
@@ -487,6 +499,76 @@ func TestUploadClientDocumentGatedFlow(t *testing.T) {
 			t.Fatalf("invalid capture reached Fineract: %d uploads", uploads.Load())
 		}
 	})
+}
+
+// TestUploadClientDocumentEscapesClientID keeps client_id inside a single
+// path segment of the upload endpoint. Unescaped, a value containing "?" is
+// parsed as a query string and truncates the endpoint (posting to
+// /clients/42 instead of /clients/42/.../documents), and an unescaped "/"
+// lets "../" climb out of the segment. The upload runs with the service
+// account's credentials, so either would file the document elsewhere.
+func TestUploadClientDocumentEscapesClientID(t *testing.T) {
+	t.Setenv("MIFOSX_CAPTURE_GATE_ON_UPLOAD", "")
+
+	var gotPath, gotEscaped, gotQuery string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotEscaped, gotQuery = r.URL.Path, r.URL.EscapedPath(), r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		if _, err := fmt.Fprint(w, `{"officeId":1,"clientId":42,"resourceId":99}`); err != nil {
+			t.Errorf("writing upload response: %v", err)
+		}
+	}))
+	defer srv.Close()
+
+	registry := &Registry{
+		Server: mcpserver.NewMCPServer("capture-gate-test", "1"),
+		Fineract: &adapter.FineractClient{
+			BaseURL: srv.URL, Username: "mifos", Password: "password",
+			TenantID: "default", HTTP: srv.Client(),
+		},
+	}
+	registry.RegisterNativeCaptureTools()
+	handler := registry.ToolDefs["upload_client_document"].Handler
+	image := base64.StdEncoding.EncodeToString(encodeTestPNG(t, crispTestImage()))
+
+	for _, tc := range []struct {
+		name          string
+		clientID      string
+		wantInEscaped string
+	}{
+		{"query metacharacter stays in the path", "42?x=1", "42%3Fx=1"},
+		{"path traversal stays in one segment", "../42", "..%2F42"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gotPath, gotEscaped, gotQuery = "", "", ""
+
+			result, err := handler(context.Background(), mcp.CallToolRequest{
+				Params: mcp.CallToolParams{
+					Name: "upload_client_document",
+					Arguments: map[string]interface{}{
+						"client_id": tc.clientID, "image_base64": image,
+						"filename": "kyc.png",
+					},
+				},
+			})
+			if err != nil {
+				t.Fatalf("handler error: %v", err)
+			}
+			if result.IsError {
+				t.Fatalf("upload with client_id %q failed: %#v", tc.clientID, result.Content)
+			}
+			if gotQuery != "" {
+				t.Errorf("client_id leaked into the query string: RawQuery = %q", gotQuery)
+			}
+			if !strings.HasSuffix(gotPath, "/documents") {
+				t.Errorf("upload path = %q, want it to keep the .../documents segment", gotPath)
+			}
+			if !strings.Contains(gotEscaped, tc.wantInEscaped) {
+				t.Errorf("escaped upload path = %q, want it to contain %q",
+					gotEscaped, tc.wantInEscaped)
+			}
+		})
+	}
 }
 
 func mustDecode(t *testing.T, b64 string) []byte {

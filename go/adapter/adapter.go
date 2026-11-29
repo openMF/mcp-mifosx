@@ -354,7 +354,7 @@ func (c *FineractClient) DoMultipartRequest(method, endpoint string, fields map[
 // real file content. DoMultipartRequest above keeps its minimal placeholder
 // part for the legacy create/update document tools; an upload that passed the
 // capture gate must send the exact bytes the gate assessed, never a stand-in.
-func (c *FineractClient) DoMultipartUpload(method, endpoint string, fields map[string]string, fileContent []byte, fileName string) ([]byte, error) {
+func (c *FineractClient) DoMultipartUpload(method, endpoint string, fields map[string]string, fileContent []byte, fileName string) (respBody []byte, err error) {
 	endpoint = strings.TrimPrefix(endpoint, "/")
 	url := fmt.Sprintf("%s/%s", c.BaseURL, endpoint)
 
@@ -369,7 +369,9 @@ func (c *FineractClient) DoMultipartUpload(method, endpoint string, fields map[s
 	writer := multipart.NewWriter(&buf)
 
 	for key, val := range fields {
-		writer.WriteField(key, val)
+		if fieldErr := writer.WriteField(key, val); fieldErr != nil {
+			return nil, fmt.Errorf("write field %q: %w", key, fieldErr)
+		}
 	}
 
 	ext := strings.ToLower(filepath.Ext(fileName))
@@ -386,15 +388,17 @@ func (c *FineractClient) DoMultipartUpload(method, endpoint string, fields map[s
 	if err != nil {
 		return nil, fmt.Errorf("failed to create file part: %w", err)
 	}
-	if _, err := part.Write(fileContent); err != nil {
+	if _, err = part.Write(fileContent); err != nil {
 		return nil, fmt.Errorf("failed to write file content: %w", err)
 	}
 
-	writer.Close()
+	if closeErr := writer.Close(); closeErr != nil {
+		return nil, fmt.Errorf("failed to finish multipart body: %w", closeErr)
+	}
 
 	req, err := http.NewRequest(method, url, &buf)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to build upload request: %w", err)
 	}
 
 	req.SetBasicAuth(c.Username, c.Password)
@@ -404,13 +408,18 @@ func (c *FineractClient) DoMultipartUpload(method, endpoint string, fields map[s
 
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to send upload request: %w", err)
 	}
-	defer resp.Body.Close()
+	// Close the body explicitly so a close failure is reported, but never
+	// mask an error already on its way back to the caller.
+	defer func() {
+		if closeErr := resp.Body.Close(); closeErr != nil && err == nil {
+			err = fmt.Errorf("failed to close upload response body: %w", closeErr)
+		}
+	}()
 
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
+	if respBody, err = io.ReadAll(resp.Body); err != nil {
+		return nil, fmt.Errorf("failed to read upload response: %w", err)
 	}
 
 	if resp.StatusCode >= 400 {
