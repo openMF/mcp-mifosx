@@ -83,10 +83,17 @@ pub fn collateral_type_options(types: Option<&serde_json::Value>) -> Option<Vec<
 }
 
 /// True when the user's description names this collateral type, e.g. "3-bedroom house
-/// on Main St" for the type "House". Case-insensitive; a blank type name never matches.
+/// on Main St" for the type "House". Case-insensitive, and only whole words count, so
+/// "Car" is not found in "18-carat gold". A blank type name never matches.
 fn description_names_type(description: &str, type_name: &str) -> bool {
-    let type_name = type_name.trim().to_lowercase();
-    !type_name.is_empty() && description.to_lowercase().contains(&type_name)
+    fn words(text: &str) -> Vec<String> {
+        text.split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_lowercase)
+            .collect()
+    }
+    let name = words(type_name);
+    !name.is_empty() && words(description).windows(name.len()).any(|w| w == name.as_slice())
 }
 
 /// Picks the collateral type for a request that came without a `collateral_type_id`.
@@ -361,6 +368,21 @@ mod tests {
     fn a_blank_type_name_never_matches_a_description() {
         let options = [(9, "  ".to_string())];
         assert!(choose_collateral_type(&options, Some("anything"), HINT).is_err());
+    }
+
+    #[test]
+    fn a_type_name_inside_another_word_does_not_match() {
+        let options = [(4, "Car".to_string())];
+        let err = choose_collateral_type(&options, Some("18-carat gold necklace"), HINT).unwrap_err();
+        assert!(err.contains("Car (ID: 4)"), "{err}");
+        assert_eq!(choose_collateral_type(&options, Some("Red CAR, 2019"), HINT), Ok(4));
+    }
+
+    #[test]
+    fn a_multi_word_type_name_matches_as_a_phrase() {
+        let options = [(6, "Gold Jewellery".to_string())];
+        assert_eq!(choose_collateral_type(&options, Some("22k gold  jewellery set"), HINT), Ok(6));
+        assert!(choose_collateral_type(&options, Some("gold coins and jewellery"), HINT).is_err());
     }
 
     #[test]
