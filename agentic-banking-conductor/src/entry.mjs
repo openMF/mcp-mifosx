@@ -27,6 +27,8 @@ import { createServer } from "node:http";
 /** The workflows the entry starts: who may, and how it replies. */
 export const ROUTES = {
   intake: { workflow: "opportunity_intake", version: 1, key: "intake", reply: "after_completion" },
+  eligibility: { workflow: "opportunity_eligibility", version: 1, key: "officer", reply: "after_completion" },
+  registration: { workflow: "opportunity_registration", version: 1, key: "officer", reply: "after_completion" },
 };
 
 const KEY_VARIABLES = { intake: "ENTRY_INTAKE_API_KEY", officer: "ENTRY_OFFICER_API_KEY" };

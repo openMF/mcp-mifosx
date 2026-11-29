@@ -1,0 +1,157 @@
+// Copyright since 2026 Mifos Initiative
+// This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
+//
+// Stand-ins for the eligibility and registration tests: a Fineract with the
+// loan product, clients, loans, documents and notes those jobs read and
+// create, and an LOS with opportunities, their documents (and images), events
+// and registration. Both check the caller's credentials.
+import { randomUUID } from "node:crypto";
+
+import { stub } from "./stub.mjs";
+
+export const FINERACT_BASE = "/fineract-provider/api/v1";
+export const FINERACT_USER = { username: "agent-test", password: "secret-password" };
+export const LOS_TOKEN = "los-test-token";
+export const PRODUCT_ID = 7;
+
+/** The loan product as Fineract answers it: USD 1,000 to 100,000, 1 to 60 monthly repayments. */
+export function product(overrides = {}) {
+  return {
+    id: PRODUCT_ID, shortName: "AGPL", name: "Agentic Personal Loan", currency: { code: "USD" },
+    minPrincipal: 1000, maxPrincipal: 100000, minNumberOfRepayments: 1, maxNumberOfRepayments: 60,
+    repaymentFrequencyType: { id: 2, value: "Months" }, repaymentEvery: 1, interestRatePerPeriod: 2,
+    amortizationType: { id: 1 }, interestType: { id: 0 }, interestCalculationPeriodType: { id: 1 },
+    transactionProcessingStrategyCode: "mifos-standard-strategy", ...overrides,
+  };
+}
+
+/** A Fineract with one loan product; `state` holds what it knows and what was sent to it. */
+export async function fakeFineract() {
+  const state = { products: [product()], clients: [], loans: [], documents: {}, notes: {}, uploads: [], nextId: 100 };
+  const basic = `Basic ${Buffer.from(`${FINERACT_USER.username}:${FINERACT_USER.password}`).toString("base64")}`;
+  const server = await stub(({ method, path, query, headers, body, raw }) => {
+    if (headers.authorization !== basic) return [401, { developerMessage: "unauthorized" }];
+    if (headers["fineract-platform-tenantid"] !== "default") return [400, { developerMessage: "no tenant" }];
+    if (!path.startsWith(FINERACT_BASE)) return [404, {}];
+    const p = path.slice(FINERACT_BASE.length);
+    let m;
+    if (method === "GET" && p === "/loanproducts") return [200, state.products];
+    if (method === "GET" && (m = /^\/loanproducts\/(\d+)$/.exec(p))) {
+      const found = state.products.find((x) => x.id === Number(m[1]));
+      return found ? [200, found] : [404, {}];
+    }
+    if (method === "GET" && (m = /^\/clients\/external-id\/([^/]+)(\/accounts)?$/.exec(p))) {
+      const client = state.clients.find((c) => c.externalId === decodeURIComponent(m[1]));
+      if (!client) return [404, { developerMessage: "not found" }];
+      if (!m[2]) return [200, client];
+      return [200, { loanAccounts: state.loans.filter((l) => l.clientId === client.id).map((l) => ({
+        accountNo: l.accountNo, status: l.status, inArrears: l.inArrears === true })) }];
+    }
+    if (method === "POST" && p === "/clients") {
+      if (body.mobileNo && state.clients.some((c) => c.mobileNo === body.mobileNo)) {
+        return [403, { userMessageGlobalisationCode: "error.msg.client.duplicate.mobileNo" }];
+      }
+      const id = ++state.nextId;
+      state.clients.push({ id, accountNo: `C${id}`, externalId: body.externalId, mobileNo: body.mobileNo,
+        firstname: body.firstname, lastname: body.lastname, officeId: body.officeId,
+        status: { code: "clientStatusType.active", value: "Active" } });
+      return [200, { clientId: id, resourceId: id }];
+    }
+    if (method === "POST" && (m = /^\/clients\/(\d+)$/.exec(p)) && query.command === "activate") {
+      const client = state.clients.find((c) => c.id === Number(m[1]));
+      client.status = { code: "clientStatusType.active", value: "Active" };
+      return [200, { clientId: client.id }];
+    }
+    if ((m = /^\/clients\/(\d+)\/documents$/.exec(p))) {
+      const id = Number(m[1]);
+      if (method === "GET") return [200, state.documents[id] || []];
+      const text = raw.toString("latin1");
+      const description = /name="description"\r\n\r\n([^\r]*)\r\n/.exec(text)?.[1];
+      state.uploads.push({ clientId: id, contentType: headers["content-type"], raw, description });
+      (state.documents[id] ||= []).push({ id: state.uploads.length, description });
+      return [200, { resourceId: state.uploads.length }];
+    }
+    if (method === "GET" && (m = /^\/loans\/external-id\/([^/]+)$/.exec(p))) {
+      const loan = state.loans.find((l) => l.externalId === decodeURIComponent(m[1]));
+      return loan ? [200, loan] : [404, { developerMessage: "not found" }];
+    }
+    if (method === "POST" && p === "/loans") {
+      const id = ++state.nextId;
+      state.loans.push({ id, accountNo: `L${id}`, clientId: body.clientId, externalId: body.externalId,
+        principal: body.principal, numberOfRepayments: body.numberOfRepayments, request: body,
+        status: { value: "Submitted and pending approval", pendingApproval: true } });
+      return [200, { loanId: id, resourceId: id }];
+    }
+    if ((m = /^\/loans\/(\d+)\/notes$/.exec(p))) {
+      const id = Number(m[1]);
+      if (method === "GET") return [200, state.notes[id] || []];
+      (state.notes[id] ||= []).push({ note: body.note });
+      return [200, { resourceId: id }];
+    }
+    if (method === "GET" && p === "/search") {
+      return [200, state.clients.filter((c) => c.mobileNo === query.query).map((c) => ({
+        entityType: "CLIENT", entityId: c.id, entityAccountNo: c.accountNo, entityMobileNo: c.mobileNo }))];
+    }
+    return [404, { developerMessage: `unexpected ${method} ${p}` }];
+  });
+  return { ...server, state, base: server.url + FINERACT_BASE };
+}
+
+/** An LOS with opportunities; `state` holds them, their documents, images and events. */
+export async function fakeLos() {
+  const state = { opportunities: [], documents: {}, images: {}, events: {}, registrations: [] };
+  const server = await stub(({ method, path, headers, body }) => {
+    if (headers.authorization !== `Bearer ${LOS_TOKEN}`) return [401, { detail: "unauthorized" }];
+    let m;
+    const find = (id) => state.opportunities.find((o) => o.id === id);
+    if (method === "GET" && (m = /^\/opportunities\/([^/]+)$/.exec(path))) {
+      const found = find(m[1]);
+      return found ? [200, found] : [404, { detail: "not found" }];
+    }
+    if (method === "POST" && (m = /^\/opportunities\/([^/]+)\/stage$/.exec(path))) {
+      const o = find(m[1]);
+      Object.assign(o, { stage: body.stage, reason_code: body.reason_code ?? null, reason_note: body.reason_note ?? null });
+      return [200, o];
+    }
+    if (method === "GET" && (m = /^\/opportunities\/([^/]+)\/documents$/.exec(path))) {
+      return [200, { documents: state.documents[m[1]] || [] }];
+    }
+    if (method === "GET" && (m = /^\/opportunities\/([^/]+)\/documents\/([^/]+)\/content$/.exec(path))) {
+      const image = state.images[m[2]];
+      return image ? [200, image] : [404, { detail: "not found" }];
+    }
+    if (method === "GET" && (m = /^\/opportunities\/([^/]+)\/events$/.exec(path))) {
+      return [200, { events: state.events[m[1]] || [] }];
+    }
+    if (method === "POST" && (m = /^\/opportunities\/([^/]+)\/registration$/.exec(path))) {
+      const o = find(m[1]);
+      state.registrations.push({ id: o.id, ...body });
+      Object.assign(o, { stage: "registered", fineract_client_id: body.fineract_client_id, fineract_loan_id: body.fineract_loan_id });
+      return [200, o];
+    }
+    return [404, { detail: `unexpected ${method} ${path}` }];
+  });
+  /** An opportunity as the LOS answers it. */
+  const add = (fields = {}) => {
+    const id = randomUUID();
+    const opportunity = {
+      id, external_id: `opp-${id.slice(0, 8)}`, channel: "web", stage: "qualifying",
+      full_name: "María José López García", phone: "+525512345678", email: null, national_id: "LOPA800101MDFRRN09",
+      requested_amount: "5000.00", currency: "USD", term_months: 12, productive_use: "A second sewing machine",
+      bureau_consent_at: "2026-11-20T10:00:00Z", sat_consent_at: null, contact_consent_at: null,
+      reason_code: null, reason_note: null, ...fields,
+    };
+    state.opportunities.push(opportunity);
+    return opportunity;
+  };
+  /** A CURP document the identity check found valid, with its image. */
+  const addCheckedDocument = (opportunity, { image = Buffer.from("\x89PNG fake image bytes"), result = "valid", curp } = {}) => {
+    const document = { id: randomUUID(), kind: "curp", content_type: "image/png", check_result: result,
+      checked_at: "2026-11-21T09:00:00Z",
+      extracted: { curpClave: curp ?? opportunity.national_id, fullName: opportunity.full_name, issueDate: "2026-11-15" } };
+    (state.documents[opportunity.id] ||= []).unshift(document);
+    state.images[document.id] = image;
+    return document;
+  };
+  return { ...server, state, add, addCheckedDocument };
+}
