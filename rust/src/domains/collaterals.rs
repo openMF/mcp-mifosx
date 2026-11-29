@@ -99,7 +99,7 @@ fn description_names_type(description: &str, type_name: &str) -> bool {
 /// Picks the collateral type for a request that came without a `collateral_type_id`.
 ///
 /// It only ever picks a type that already exists, and only when there is no doubt:
-/// exactly one type is configured, and the description (if any) names it. Otherwise
+/// exactly one type is configured, and the description names it. Otherwise
 /// it returns the message for the agent, listing the options so it can ask the user.
 /// It never creates a type: collateral types and `LoanCollateral` code values are
 /// tenant-wide configuration that an admin owns. `setup_hint` says where an admin adds
@@ -115,13 +115,18 @@ pub fn choose_collateral_type(
             "collateral_type_id is required, but no collateral types are configured. Nothing was saved. \
              An admin has to add one first ({setup_hint})."
         )),
-        [(id, name)] => match description {
-            Some(d) if !description_names_type(d, name) => Err(format!(
+        [(id, name)] => match description.map(str::trim).filter(|d| !d.is_empty()) {
+            Some(d) if description_names_type(d, name) => Ok(*id),
+            Some(d) => Err(format!(
                 "collateral_type_id is required. Nothing was saved. The only configured collateral type is {}, \
                  which doesn't match \"{d}\". Ask the user whether to use it.",
                 listed()
             )),
-            _ => Ok(*id),
+            None => Err(format!(
+                "collateral_type_id is required. Nothing was saved. The only configured collateral type is {}, \
+                 and no description was given to check it against. Ask the user whether to use it.",
+                listed()
+            )),
         },
         _ => Err(format!(
             "collateral_type_id is required. Nothing was saved. Ask the user which collateral type applies: {}.",
@@ -343,10 +348,19 @@ mod tests {
     }
 
     #[test]
-    fn the_only_type_is_used_when_the_description_names_it_or_is_missing() {
+    fn the_only_type_is_used_when_the_description_names_it() {
         let options = [(5, "House".to_string())];
         assert_eq!(choose_collateral_type(&options, Some("3-bedroom house on Main St"), HINT), Ok(5));
-        assert_eq!(choose_collateral_type(&options, None, HINT), Ok(5));
+    }
+
+    #[test]
+    fn the_only_type_is_not_used_without_a_description() {
+        let options = [(5, "House".to_string())];
+        for description in [None, Some(""), Some("   ")] {
+            let err = choose_collateral_type(&options, description, HINT).unwrap_err();
+            assert!(err.contains("House (ID: 5)"), "{err}");
+            assert!(err.contains("no description was given"), "{err}");
+        }
     }
 
     #[test]
@@ -426,6 +440,17 @@ mod tests {
         let (text, is_error) = result_text(&result);
         assert!(is_error);
         assert!(text.contains("Vehicle (ID: 5)"), "{text}");
+        assert!(stub.writes().is_empty(), "{:?}", stub.writes());
+    }
+
+    #[tokio::test]
+    async fn client_with_one_type_and_no_description_saves_nothing() {
+        let stub = Stub::start(vec![("/collateral-management", 200, json!([{"id": 5, "name": "Gold"}]))]).await;
+        let result = create_client_collateral(&stub.adapter, client_req(None, None)).await.unwrap();
+
+        let (text, is_error) = result_text(&result);
+        assert!(is_error);
+        assert!(text.contains("Gold (ID: 5)"), "{text}");
         assert!(stub.writes().is_empty(), "{:?}", stub.writes());
     }
 
