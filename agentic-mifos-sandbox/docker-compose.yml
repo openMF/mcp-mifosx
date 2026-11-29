@@ -1002,6 +1002,7 @@ services:
     environment:
       CONDUCTOR_URL: http://conductor:8080
       ENTRY_INTAKE_API_KEY: ${OPENFN_INTAKE_API_KEY:?run scripts/gen-secrets.sh}
+      ENTRY_OFFICER_API_KEY: ${OPENFN_OFFICER_API_KEY:?run scripts/gen-secrets.sh}
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8000/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
       interval: 10s
@@ -1027,6 +1028,64 @@ services:
     # los-api: the LOS, without its database
     networks: [conductor, los-api]
     mem_limit: 128m
+    restart: unless-stopped
+
+  # Fineract: the same service users as the OpenFn jobs, whose roles allow
+  # only their calls (fineract-rbac.json). Fineract's certificate is
+  # self-signed: these workers skip its check, for Fineract calls only.
+  conductor-eligibility:
+    <<: *conductor-node
+    command: ["src/worker.mjs", "eligibility"]
+    depends_on:
+      conductor-setup:
+        condition: service_completed_successfully
+      los:
+        condition: service_healthy
+      # Creates agent-eligibility, its role, and the loan product
+      bootstrap:
+        condition: service_completed_successfully
+    environment:
+      CONDUCTOR_URL: http://conductor:8080
+      LOS_URL: http://los:8000
+      LOS_TOKEN: ${LOS_ELIGIBILITY_TOKEN}
+      FINERACT_URL: https://fineract:8443/fineract-provider/api/v1
+      FINERACT_USERNAME: agent-eligibility
+      FINERACT_PASSWORD: ${FINERACT_AGENT_ELIGIBILITY_PASSWORD}
+      FINERACT_TENANT: default
+      FINERACT_SKIP_TLS_VERIFY: "true"
+      WORKER_CONCURRENCY: ${CONDUCTOR_WORKER_CONCURRENCY:-2}
+    # los-api: the LOS; core: Fineract (reads clients and the loan product)
+    networks: [conductor, los-api, core]
+    mem_limit: 128m
+    restart: unless-stopped
+
+  conductor-registration:
+    <<: *conductor-node
+    command: ["src/worker.mjs", "registration"]
+    depends_on:
+      conductor-setup:
+        condition: service_completed_successfully
+      los:
+        condition: service_healthy
+      # Creates agent-registration, its role, and the loan product
+      bootstrap:
+        condition: service_completed_successfully
+    environment:
+      CONDUCTOR_URL: http://conductor:8080
+      LOS_URL: http://los:8000
+      LOS_TOKEN: ${LOS_REGISTRATION_TOKEN}
+      FINERACT_URL: https://fineract:8443/fineract-provider/api/v1
+      FINERACT_USERNAME: agent-registration
+      FINERACT_PASSWORD: ${FINERACT_AGENT_REGISTRATION_PASSWORD}
+      FINERACT_TENANT: default
+      FINERACT_SKIP_TLS_VERIFY: "true"
+      WORKER_CONCURRENCY: ${CONDUCTOR_WORKER_CONCURRENCY:-2}
+    # los-api: the LOS (the opportunity and the CURP image); core: Fineract
+    networks: [conductor, los-api, core]
+    mem_limit: 128m
+    # Its Fineract task's limit is 120 s, so a stop may wait 14 + 120 + 114 s
+    # (src/worker.mjs, drainSeconds)
+    stop_grace_period: 255s
     restart: unless-stopped
 
 networks:
