@@ -109,7 +109,7 @@ The LOS keeps commercial opportunities (leads and applicants) from first contact
 
 Leads arrive through the **intake** workflow (4.3). A channel (landing page, Mifos Mobile) posts the lead to its webhook with the channels' API key, and a job checks it with rules, no model, and records it in the LOS:
 
-- The same `external_id` again is answered with the opportunity already recorded
+- The same `external_id` again is answered with the opportunity already recorded. If the first request created it but stopped before setting it aside (its answer was lost, or the move failed), so it is still `new`, the resend finishes that move as the first request would have: `discarded` without phone or email, `paused` when an open opportunity with the same CURP or phone was created before it. The reply then says `resumed`. The resend judges the lead as it is now: if an officer edited its phone, email or CURP after the first request, and it is still `new`, a resend can set it aside even though that request had finished, for example when the new CURP matches an earlier open opportunity. A person then decides, as for any possible duplicate
 - A lead with neither phone nor email is recorded as `discarded`, reason `no_contact`
 - A lead with the CURP or phone of an open or paused opportunity is recorded as `paused`, reason `possible_duplicate`, with a note naming the match: a person decides
 - Any other lead starts in `new`; the reply says whether it is complete and which fields are missing
@@ -290,7 +290,7 @@ The webhook answers when the run has finished, with the result in `data`:
 {"data": {"outcome": "complete", "stage": "new", "missing": [], "externalId": "web-1001", "opportunityId": "..."}, "meta": {"run_id": "..."}}
 ```
 
-`outcome` is `complete`, `incomplete` (see `missing`), `possible_duplicate` (with `duplicateOf`), `discarded`, `already_received` or `invalid` (with the LOS's `errors`). Sending it again with another `external_id` gives `possible_duplicate`: the CURP and phone are now on an open opportunity. Without the key, or with the gateway's, the webhook answers 401 or 404.
+`outcome` is `complete`, `incomplete` (see `missing`), `possible_duplicate` (with `duplicateOf`), `discarded`, `already_received` or `invalid` (with the LOS's `errors`). Sending it again with the same `external_id` gives `already_received`; a resend that finished what an interrupted first request left undone (3.3) gives that request's `discarded` or `possible_duplicate`, with `"resumed": true`. It judges the lead's current data, so officer edits since the first request count (3.3). Sending it again with another `external_id` gives `possible_duplicate`: the CURP and phone are now on an open opportunity. Without the key, or with the gateway's, the webhook answers 401 or 404.
 
 ### 4.4 Checking eligibility
 
