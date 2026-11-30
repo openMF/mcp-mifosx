@@ -264,6 +264,16 @@ public final class AgentLoop {
                 return; // Stop is silent: nothing else may run after a cancel.
             }
 
+            List<LlmToolCall> batch = result.toolCalls();
+            // A batch must fit in history through its final result, including when
+            // one call is waiting on an officer's decision.
+            if (batch != null && batch.size() > ConversationStore.MAX_TOOL_CALLS_PER_BATCH) {
+                sink.emit(StreamEvent.error(ErrorCode.TOOL_FAILED,
+                        "The AI requested too many operations at once. Please split the request into smaller steps.", false));
+                sink.emit(StreamEvent.done(conversationId));
+                return;
+            }
+
             if (!result.text().isBlank()) {
                 conversations.append(fingerprint, conversationId,
                         Map.of("role", "assistant", "content", result.text()));
@@ -273,8 +283,7 @@ public final class AgentLoop {
                 return;
             }
 
-            conversations.append(fingerprint, conversationId, assistantToolCallMessage(result.toolCalls()));
-            List<LlmToolCall> batch = result.toolCalls();
+            conversations.append(fingerprint, conversationId, assistantToolCallMessage(batch));
             for (int i = 0; i < batch.size(); i++) {
                 LlmToolCall call = batch.get(i);
                 ToolDefinition tool = manifest.find(call.name()).orElse(null);

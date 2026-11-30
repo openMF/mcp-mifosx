@@ -17,7 +17,8 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * In-memory conversation state, namespaced by the caller's security fingerprint so no user or
  * tenant can ever read another's turns (the cross-user thread-bleed failure mode is designed out).
- * Message shape is OpenAI-style maps, capped to the last {@link #MAX_MESSAGES} per conversation.
+ * Retains up to {@link #MAX_MESSAGES} OpenAI-style messages per conversation,
+ * keeping assistant tool calls and their results together at the eviction boundary.
  *
  * <p>Durable multi-device history is a later increment (ADR-001 cut list); the web-app keeps its
  * own localStorage copy meanwhile.
@@ -25,6 +26,8 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class ConversationStore {
 
     private static final int MAX_MESSAGES = 40;
+    // A batch needs one assistant message and one result per tool call.
+    public static final int MAX_TOOL_CALLS_PER_BATCH = MAX_MESSAGES - 1;
     private static final int MAX_CONVERSATIONS_PER_USER = 20;
 
     /** fingerprint -> conversationId -> messages */
@@ -52,12 +55,8 @@ public final class ConversationStore {
     /**
      * The conversation so far, as a snapshot.
      *
-     * <p>A copy, not the list itself. {@link #append} adds a message and then trims the oldest
-     * back off, so the list momentarily holds one more than its limit and then shrinks. A
-     * reader walking it by index at that moment reads past the end, and the same officer with
-     * two tabs open is enough to arrange that. It surfaced as an exception escaping a decision
-     * after the write had already reached Fineract, which is the worst possible moment for
-     * one, and the caller cannot be expected to know it must hold a lock it cannot see.
+     * <p>Copy under the same lock used by {@link #append} so a reader sees a stable
+     * list while another turn adds messages and evicts older ones.
      */
     public List<Map<String, Object>> messages(String fingerprint, String conversationId) {
         Map<String, List<Map<String, Object>>> conversations = userStore(fingerprint);
@@ -81,8 +80,14 @@ public final class ConversationStore {
         }
         synchronized (messages) {
             messages.add(message);
-            while (messages.size() > MAX_MESSAGES) {
-                messages.remove(0);
+            int cutoff = messages.size() - MAX_MESSAGES;
+            if (cutoff > 0) {
+                // Results directly follow their assistant tool_calls message. If the
+                // cutoff falls inside the results, remove the rest of that batch too.
+                while (cutoff < messages.size() && "tool".equals(messages.get(cutoff).get("role"))) {
+                    cutoff++;
+                }
+                messages.subList(0, cutoff).clear();
             }
         }
     }
