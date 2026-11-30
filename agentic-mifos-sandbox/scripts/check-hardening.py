@@ -32,20 +32,22 @@ ROOT_JOBS = {
 # MCP server reaches Fineract on core.
 INTERNAL_NETWORKS = {
     "fineract-db": {"fineract-db", "fineract"},
-    "core": {"fineract", "web-app", "lightning-worker", "bootstrap", "mcp-*"},
+    "core": {"fineract", "web-app", "lightning-worker", "bootstrap", "mcp-*",
+             "conductor-eligibility", "conductor-registration"},
     "lightning-db": {"lightning-db", "lightning", "lightning-setup", "lightning-webhook-auth"},
     "openfn": {"lightning", "lightning-worker", "bootstrap", "gateway"},
     "llm": {"ollama", "ollama-pull", "lightning-worker"},
     "agents-llm": {"ollama", "agent-*"},
     "openfn-agents": {"lightning-worker", "agent-*"},
     "los": {"los-db", "los"},
-    "los-api": {"los", "lightning-worker", "conductor-intake"},
+    "los-api": {"los", "lightning-worker", "conductor-intake", "conductor-eligibility", "conductor-registration"},
     # Conductor (--profile conductor): the server reaches only its database
     # and the services on `conductor`; every call to the LOS, Fineract, Ollama
     # or an agent goes through a worker, which joins only the networks of the
     # services its workflow calls (each listed by name, not by pattern).
     "conductor-db": {"conductor-db", "conductor"},
-    "conductor": {"conductor", "conductor-setup", "conductor-entry", "conductor-intake"},
+    "conductor": {"conductor", "conductor-setup", "conductor-entry", "conductor-intake",
+                  "conductor-eligibility", "conductor-registration"},
 }
 
 # The only networks with a route outside Docker, and the services allowed on
