@@ -1,6 +1,6 @@
 # Agentic Mifos sandbox
 
-A self-contained environment for agentic loan origination on Mifos X, running entirely on your machine: Apache Fineract as the system of record, the Mifos X web app, OpenFn Lightning as the orchestrator, a loan API with human review, a loan origination service (LOS) for commercial opportunities, local models through Ollama, and Pi agents that reach Fineract only through their own scoped MCP server. Optionally, the commercial flow also runs on Conductor OSS, to compare the two engines (3.6).
+A self-contained environment for agentic loan origination on Mifos X, running entirely on your machine: Apache Fineract as the system of record, the Mifos X web app, OpenFn Lightning as the orchestrator, a loan API with human review, a loan origination service (LOS) for commercial opportunities, local models through Ollama, and Pi agents that reach Fineract only through their own scoped MCP server. Optionally, the commercial flow also runs on Conductor OSS, to compare the two engines (3.6, 3.7).
 
 It shows how agents can take part in lending while the rules, the guardrails and a human keep the decision. It is an **evaluation sandbox, not a production deployment**: section 7 says what protects what today, and what does not.
 
@@ -248,7 +248,36 @@ flowchart LR
 - **The UI on 8100 is read-only**: the container's nginx ([conductor/nginx/default.conf](conductor/nginx/default.conf)) passes only GET requests to the API, and refuses the GETs that change something (polling for a task, the scheduler's and the server's admin) and any path with parameters (`;`). Conductor's own port is not published
 - **The server** (3.34, Postgres only: no Redis or Elasticsearch) reaches only its database; JavaScript in a workflow cannot reach Java (`CONDUCTOR_APP_GRAALJS_RESTRICTEDHOSTACCESS`); one evaluation of a workflow runs at a time, locked in Postgres
 
-Measured in November 2026 on the laptop of 4.9: the profile uses about 0.75 GB (the server 400 MiB, its database 100 MiB, the entry and each of the five workers 30 to 50 MiB), and the server starts in about 45 seconds. Idle, the server and its database take about 10% of a CPU core each, polling their queues; Lightning idles below 1%.
+How the two engines compare on the same flow, measured, and in how they are built and secured: 3.7.
+
+### 3.7 OpenFn and Conductor compared
+
+Both engines run the same five opportunity workflows, with the same rules, against the same LOS and Fineract (3.6). Every case checked so far gave the same answer on both, and left the same stage, reason and records (4.10 to 4.12). What differs is how they run them. Measured in November 2026 on the laptop of 4.9, with the decision agent stopped; the times are the median of three runs of `scripts/demo.py --fast --scenarios`, one engine after the other (4.9):
+
+| | OpenFn (Lightning 2.19.2) | Conductor OSS 3.34.1 |
+|---|---|---|
+| **The demo**, `--fast --scenarios` | 48.6 s | 20.6 s |
+| Intake: a lead in, answered when done | 2.7 s | 0.4 s |
+| Eligibility, with the officer's move | 2.8 s | 1.3 s |
+| Assessment: four steps, answered at once, the result read every second | 8.4 s | 2.2 s |
+| Registration in Fineract | 4.3 s | 2.5 s |
+| The steps outside the engines (drawing the constancia, the officer's moves, reading Fineract) | The same on both | The same on both |
+| The vision model's read | 3 to 5 minutes (4.12) | The same |
+| **Start**, from `docker compose up` to ready, its databases already set up | About 15 s (23 s the first time) | About 52 s: its database 6 s, the Java server about 30 s, then the definitions, the entry and the workers |
+| **Idle**, its own services, after 5 quiet minutes | About 470 MiB (Lightning 305, its database 112, the worker 54) and 1% of a CPU core | About 730 MiB (the server 382, its database 49, the entry and each of the five workers 27 to 62) and 29% of a CPU core: the server and its database about 12% each, polling their queues, and each worker about 1%, polling for tasks |
+| **The way in** | Lightning's webhooks, with their API keys | An entry of our own (`conductor-entry`), as Conductor OSS has no authentication: the same keys and replies |
+| **Job code** | JavaScript jobs in [project.yaml](../agentic-banking-openfn/openfn/project.yaml), compiled when a run starts: a job that does not compile fails only then (a BigInt literal, for one) | Node modules, one per workflow ([agentic-banking-conductor](../agentic-banking-conductor/README.md)) |
+| **Tests** | None for the jobs in this repository: checked live | 88 unit tests in CI, and the image build |
+| **A change goes live** | Re-import `project.yaml` (the bootstrap) | Rebuild the workers' image; `conductor-setup` registers the definitions |
+| **Credentials** | One worker gets every workflow's credentials from Lightning | One worker per workflow, with only its own |
+| **Inside the sandbox** | The worker signs in to Lightning with a shared secret | Conductor's API needs no login: a worker can start any workflow or answer any task (7.4) |
+| **UI and history** | Lightning's UI, with a login | Read-only, without a login (127.0.0.1 only): each task's input, output and logs |
+| **Personal data in run data** | The CURP image passes through the run's state | Never in Conductor: fetched inside the task that needs it |
+| **Limits and retries** | Each run at most 900 s; no retries | Each task its own limit; retries off, but settable per task; a task no worker picks up within 60 s times the workflow out |
+| **Scaling** (not measured) | One worker runs every workflow, two runs at a time (`LIGHTNING_WORKER_CAPACITY`): more capacity, or more workers | Each workflow's worker scales on its own, polling its own queue |
+| **Licence** | LGPL-3.0 (the worker: ISC) | Apache-2.0 |
+
+In short: the same results. On this laptop, Conductor ran the demo in less than half the time, each workflow 1.7 to 7 times faster, and gives each workflow's worker only its own credentials, with the CURP image kept out of its run data. OpenFn started in under a third of the time and idled on about two thirds of the memory and 1% of a CPU core, against Conductor's 29%; its authentication is built in (the webhooks' keys, the UI's login, the worker's secret), where Conductor OSS needs the entry in front and leaves its API open inside the sandbox (7.4). Neither was measured under load.
 
 ## 4. Using it
 
@@ -403,7 +432,10 @@ python3 scripts/demo.py               # the main run (the ollama profile up, or 
 python3 scripts/demo.py --scenarios   # then three cases the rules stop
 python3 scripts/demo.py --fast        # the officer records the identity checks: no vision model
 python3 scripts/demo.py --pause       # wait for Enter before each step, for presenting
+python3 scripts/demo.py --engine conductor   # the same run on Conductor OSS (the conductor profile up as well)
 ```
+
+With `--engine conductor`, every workflow is asked through Conductor's entry instead of Lightning's webhooks, with the same keys (3.6), and each run links to its page in Conductor's UI. Each step shows how long it took, and the end the total, so runs on the two engines can be compared (3.7).
 
 The main run, in eight steps:
 
