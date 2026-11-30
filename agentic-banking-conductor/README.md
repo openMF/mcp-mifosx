@@ -1,6 +1,6 @@
 # The commercial flow on Conductor OSS
 
-The opportunity workflows of the [agentic Mifos sandbox](../agentic-mifos-sandbox/README.md) (intake, eligibility, identity document, assessment, registration), run on [Conductor OSS](https://conductor-oss.org) instead of OpenFn Lightning, to compare the two engines on the same flow. Both run against the same LOS, Fineract, models and rules, as the same LOS callers and Fineract users. The OpenFn version is in [agentic-banking-openfn](../agentic-banking-openfn/openfn/project.yaml).
+The opportunity workflows of the [agentic Mifos sandbox](../agentic-mifos-sandbox/README.md) (intake, eligibility, identity document, assessment, registration), run on [Conductor OSS](https://conductor-oss.org) instead of OpenFn Lightning, to compare the two engines on the same flow (the comparison: sandbox README, 3.7). Both run against the same LOS, Fineract, models and rules, as the same LOS callers and Fineract users. The OpenFn version is in [agentic-banking-openfn](../agentic-banking-openfn/openfn/project.yaml).
 
 It runs in the sandbox under the `conductor` profile (sandbox README, 3.6):
 
