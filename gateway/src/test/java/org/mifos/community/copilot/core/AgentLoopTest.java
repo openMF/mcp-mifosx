@@ -9,6 +9,9 @@ package org.mifos.community.copilot.core;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mifos.community.copilot.core.agent.AgentLoop;
 import org.mifos.community.copilot.core.agent.EventSink;
 import org.mifos.community.copilot.core.approval.ApprovalStore;
@@ -17,10 +20,12 @@ import org.mifos.community.copilot.core.auth.CallContext;
 import org.mifos.community.copilot.core.contract.StreamEvent;
 import org.mifos.community.copilot.core.convo.ConversationStore;
 import org.mifos.community.copilot.core.llm.LlmClient;
+import org.mifos.community.copilot.core.llm.LlmException;
 import org.mifos.community.copilot.core.llm.LlmResult;
 import org.mifos.community.copilot.core.llm.LlmToolCall;
 import org.mifos.community.copilot.core.tools.Display;
 import org.mifos.community.copilot.core.tools.ToolDefinition;
+import org.mifos.community.copilot.core.tools.ToolExecutionException;
 import org.mifos.community.copilot.core.tools.ToolExecutor;
 import org.mifos.community.copilot.core.tools.ToolManifest;
 
@@ -32,6 +37,7 @@ import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.entry;
@@ -299,6 +305,129 @@ class AgentLoopTest {
         assertThat(lateDecision.byName("error").data().get("code")).isEqualTo("PERMISSION_DENIED");
     }
 
+    @Test
+    void trimmingAfterApprovalEvictsTheCallAndBothResultsTogether() {
+        String conversationId = conversations.resolve(officer.fingerprint(), null);
+        llm.enqueue(new LlmResult("", List.of(
+                new LlmToolCall("approval", "write_tool", Map.of("loanId", 42)),
+                new LlmToolCall("deferred", "read_tool", Map.of("id", 42)))));
+        loop().runTurn(conversationId, "approve loan 42", Map.of(), officer, sink);
+        String cardId = String.valueOf(sink.byName("action_card").data().get("card_id"));
+
+        llm.enqueue(new LlmResult("Approved.", List.of()));
+        loop().resume(cardId, true, Map.of(), officer, new RecordingSink());
+        assertThat(llm.lastMessages.stream().filter(message -> "tool".equals(message.get("role")))
+                .map(message -> message.get("tool_call_id"))).containsExactly("deferred", "approval");
+
+        // The approval leaves five messages. Eighteen exchanges push out the opening
+        // user message. The next user message puts the eviction boundary inside the batch.
+        for (int i = 0; i < 18; i++) {
+            llm.enqueue(new LlmResult("Here are the details.", List.of()));
+            loop().runTurn(conversationId, "follow-up " + i, Map.of(), officer, new RecordingSink());
+        }
+        RecordingSink followUp = new RecordingSink();
+        llm.enqueue(new LlmResult("Here are the latest details.", List.of()));
+        loop().runTurn(conversationId, "show the latest details", Map.of(), officer, followUp);
+
+        assertThat(llm.lastMessages).noneMatch(message ->
+                message.containsKey("tool_calls") || "tool".equals(message.get("role")));
+        assertThat(llm.lastMessages).anyMatch(message -> "Approved.".equals(message.get("content")));
+        assertThat(followUp.names()).contains("done").doesNotContain("error");
+        assertThat(executor.executed).containsExactly("write_tool");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aFullSizeBatchRetainsItsCallAndEveryResultWhenDecided(boolean approve) {
+        llm.enqueue(new LlmResult("", approvalBatch(39)));
+        loop().runTurn(null, "approve loan 42", Map.of(), officer, sink);
+        String cardId = String.valueOf(sink.byName("action_card").data().get("card_id"));
+
+        RecordingSink decision = new RecordingSink();
+        loop().resume(cardId, approve, Map.of(), officer, decision);
+
+        assertThat(llm.lastMessages.stream().filter(message -> message.containsKey("tool_calls"))).hasSize(1);
+        assertThat(llm.lastMessages.stream().filter(message -> "tool".equals(message.get("role")))).hasSize(39);
+        assertThat(unansweredIn(llm.lastMessages)).isEmpty();
+        assertThat(decision.names()).contains("done").doesNotContain("error");
+        assertThat(executor.executed).hasSize(approve ? 1 : 0);
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = "Invalid request URI")
+    void aFullSizeBatchCanBeRetriedAfterRepeatedPreparationFailures(String failureMessage) {
+        llm.enqueue(new LlmResult("", approvalBatch(39)));
+        loop().runTurn(null, "approve loan 42", Map.of(), officer, sink);
+        StreamEvent card = sink.only("action_card");
+        String cardId = String.valueOf(card.data().get("card_id"));
+
+        executor.preparationFailure = new ToolExecutionException.PreparationFailure(
+                new IllegalArgumentException(failureMessage));
+        for (int attempt = 0; attempt < 2; attempt++) {
+            llm.summaryFailure = new LlmException("Model unavailable", null);
+            RecordingSink decision = new RecordingSink();
+            loop().resume(cardId, true, Map.of(), officer, decision);
+            assertThat(decision.only("error").data()).containsEntry("code", "LLM_UNAVAILABLE");
+        }
+
+        executor.preparationFailure = null;
+        llm.enqueue(new LlmResult("Approved.", List.of()));
+        RecordingSink success = new RecordingSink();
+        loop().resume(cardId, true, Map.of(), officer, success);
+        assertThat(success.names()).contains("done").doesNotContain("error");
+        assertThat(llm.lastMessages.stream().filter(message -> "tool".equals(message.get("role")))
+                .map(message -> message.get("tool_call_id"))).hasSize(39).doesNotHaveDuplicates();
+        assertThat(unansweredIn(llm.lastMessages)).isEmpty();
+        assertThat(executor.lastIdempotencyKey).isEqualTo(card.data().get("idempotency_key"));
+
+        RecordingSink duplicate = new RecordingSink();
+        loop().resume(cardId, true, Map.of(), officer, duplicate);
+        assertThat(duplicate.only("error").data()).containsEntry("code", "PERMISSION_DENIED");
+        assertThat(executor.executed).containsExactly("write_tool");
+    }
+
+    @Test
+    void abandoningAFullSizeBatchLeavesNoOrphanedResults() {
+        String conversationId = openConversation();
+        llm.enqueue(new LlmResult("", approvalBatch(39)));
+        loop().runTurn(conversationId, "approve loan 42", Map.of(), officer, sink);
+        String cardId = String.valueOf(sink.byName("action_card").data().get("card_id"));
+
+        loop().runTurn(conversationId, "show something else", Map.of(), officer, new RecordingSink());
+
+        assertThat(llm.lastMessages).noneMatch(message ->
+                message.containsKey("tool_calls") || "tool".equals(message.get("role")));
+        RecordingSink lateDecision = new RecordingSink();
+        loop().resume(cardId, true, Map.of(), officer, lateDecision);
+        assertThat(lateDecision.byName("error").data().get("code")).isEqualTo("PERMISSION_DENIED");
+        assertThat(executor.executed).isEmpty();
+    }
+
+    @Test
+    void anOversizedBatchStopsBeforeReadingOrProposingAWrite() {
+        List<LlmToolCall> batch = new ArrayList<>(approvalBatch(39));
+        batch.addFirst(new LlmToolCall("first-read", "read_tool", Map.of("id", 42)));
+        llm.enqueue(new LlmResult("", batch));
+
+        loop().runTurn(null, "approve loan 42", Map.of(), officer, sink);
+
+        assertThat(sink.byName("error").data().get("code")).isEqualTo("TOOL_FAILED");
+        assertThat(sink.names()).contains("done").doesNotContain("action_card");
+        assertThat(executor.executed).isEmpty();
+        String conversationId = String.valueOf(sink.byName("done").data().get("conversation_id"));
+        assertThat(conversations.messages(officer.fingerprint(), conversationId))
+                .containsExactly(Map.of("role", "user", "content", "approve loan 42"));
+    }
+
+    private static List<LlmToolCall> approvalBatch(int size) {
+        return IntStream.range(0, size)
+                .mapToObj(i -> i == 0
+                        ? new LlmToolCall("approval", "write_tool", Map.of("loanId", 42))
+                        : new LlmToolCall("read-" + i, "read_tool", Map.of("id", i)))
+                .toList();
+    }
+
     /** Start a conversation and return the id the store actually minted for it. */
     private String openConversation() {
         llm.enqueue(new LlmResult("Hello.", List.of()));
@@ -340,6 +469,7 @@ class AgentLoopTest {
     private static final class ScriptedLlm implements LlmClient {
         private final Deque<LlmResult> queue = new ArrayDeque<>();
         private List<Map<String, Object>> lastMessages = List.of();
+        private LlmException summaryFailure;
 
         void enqueue(LlmResult result) {
             queue.add(result);
@@ -348,8 +478,13 @@ class AgentLoopTest {
         @Override
         public LlmResult complete(List<Map<String, Object>> messages, List<Map<String, Object>> tools,
                 java.util.function.Consumer<String> onToken, java.util.function.Consumer<String> onReasoning,
-                java.util.function.BooleanSupplier cancelled) {
+                java.util.function.BooleanSupplier cancelled) throws LlmException {
             lastMessages = List.copyOf(messages);
+            if (summaryFailure != null) {
+                LlmException failure = summaryFailure;
+                summaryFailure = null;
+                throw failure;
+            }
             LlmResult result = queue.poll();
             if (result == null) {
                 return new LlmResult("(no scripted response)", List.of());
@@ -375,6 +510,7 @@ class AgentLoopTest {
         private final List<String> executed = new ArrayList<>();
         private String lastIdempotencyKey;
         private String nextResult = "{\"ok\":true}";
+        private ToolExecutionException.PreparationFailure preparationFailure;
 
         /** What the account lookup would return; empty simulates an enrichment that failed. */
         private Map<String, String> enrichment = orderedEnrichment();
@@ -389,7 +525,10 @@ class AgentLoopTest {
 
         @Override
         public String execute(ToolDefinition tool, Map<String, Object> args, CallContext context,
-                String idempotencyKey) {
+                String idempotencyKey) throws ToolExecutionException {
+            if (preparationFailure != null) {
+                throw preparationFailure;
+            }
             executed.add(tool.name());
             lastIdempotencyKey = idempotencyKey;
             return nextResult;
