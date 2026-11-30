@@ -28,12 +28,13 @@ func init() {
 }
 
 type BaseToolDef struct {
-	Name        string
-	Description string
-	Method      string
-	EndpointURL string
-	Params      []ToolParam
-	Handler     func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error)
+	Name           string
+	Description    string
+	Method         string
+	EndpointURL    string
+	Params         []ToolParam
+	Handler        func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error)
+	SuccessMessage string
 }
 
 type ToolParam struct {
@@ -157,6 +158,9 @@ func (r *Registry) registerTools(defs []BaseToolDef) {
 			}
 
 			msgPrefix := fmt.Sprintf("SUCCESS: Executed %s.", d.Name)
+			if d.SuccessMessage != "" {
+				msgPrefix = "SUCCESS: " + d.SuccessMessage
+			}
 			if lId, ok := body["loanId"]; ok {
 				msgPrefix += fmt.Sprintf(" Loan ID: %v.", lId)
 			} else if lId, ok := args["loanId"]; ok {
