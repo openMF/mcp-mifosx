@@ -378,7 +378,13 @@ def create_new_client(firstname: str, lastname: str, officeId: int, mobileNo: st
 @mcp.tool()
 @safe_tool("activate_pending_client")
 def activate_pending_client(clientId: int) -> dict:
-    """Activate a pending client profile"""
+    """Activate a pending client profile. Validates clientId exists and is in Pending status before executing."""
+    check = get_client_details.func(clientId)
+    if not isinstance(check, dict) or "error" in check:
+        return _prefetch_failure(check, f"Client ID {clientId} not found.")
+    status = check.get("status", {}).get("value", "")
+    if "pending" not in status.lower():
+        return {"error": f"Client {clientId} is in status '{status}'. Only pending clients can be activated."}
     return activate_client.func(clientId)
 
 @mcp.tool()
