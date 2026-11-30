@@ -20,6 +20,15 @@ export class HttpError extends Error {
   }
 }
 
+// undici's own timeouts, off: each request has its own limit (and the task's
+// deadline), enforced with an AbortSignal. Left at their defaults, they end a
+// request after 300 s without response headers, or between two chunks of
+// its body, whatever its limit: a vision model's read answers only when it is
+// done, after up to 9 minutes. language-http sets both to the request's
+// timeout instead, which comes to the same.
+export const TRANSPORT_TIMEOUTS = { headersTimeout: 0, bodyTimeout: 0 };
+const PLAIN = new Agent(TRANSPORT_TIMEOUTS);
+
 /**
  * A client for one service.
  *
@@ -31,15 +40,16 @@ export class HttpError extends Error {
  * @param {number} [options.timeoutMs]  per request (default 60 s)
  * @param {AbortSignal} [options.signal]  the task's deadline: aborts any request
  *   still running when it fires, so a job's calls together cannot outlast it
- * @param {typeof fetch} [options.fetchImpl]  the fetch to use (default: Node's)
- * @param {object} [options.dispatcher]  passed to fetchImpl (an undici Agent)
+ * @param {typeof fetch} [options.fetchImpl]  the fetch to use (default: undici's)
+ * @param {object} [options.dispatcher]  passed to fetchImpl (an undici Agent;
+ *   default: one without undici's own timeouts)
  *
  * A request takes `query`, `headers`, `timeoutMs` (or language-http's
  * `timeout`), and `parseAs: "base64"` for a binary answer. A body that is a
  * Buffer or a string is sent as it is (with the request's own content-type);
  * anything else as JSON.
  */
-export function client(baseUrl, { headers = {}, timeoutMs = 60_000, signal, fetchImpl = fetch, dispatcher } = {}) {
+export function client(baseUrl, { headers = {}, timeoutMs = 60_000, signal, fetchImpl = undiciFetch, dispatcher = PLAIN } = {}) {
   const base = baseUrl.replace(/\/+$/, "");
   async function request(method, path, { query, body, headers: extra, timeoutMs: ms, timeout, parseAs } = {}) {
     signal?.throwIfAborted();
@@ -95,7 +105,7 @@ export function bearerClient(baseUrl, token, options = {}) {
 
 // Fineract's self-signed certificate is accepted only by the Fineract client,
 // through this agent: every other call (the LOS, Conductor) still checks TLS
-const SELF_SIGNED = new Agent({ connect: { rejectUnauthorized: false } });
+const SELF_SIGNED = new Agent({ ...TRANSPORT_TIMEOUTS, connect: { rejectUnauthorized: false } });
 
 // The loan product's id, by base URL, tenant and short name: looked up once
 // per worker process

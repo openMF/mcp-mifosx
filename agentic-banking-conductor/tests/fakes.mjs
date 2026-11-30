@@ -1,10 +1,11 @@
 // Copyright since 2026 Mifos Initiative
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
 //
-// Stand-ins for the eligibility and registration tests: a Fineract with the
-// loan product, clients, loans, documents and notes those jobs read and
-// create, and an LOS with opportunities, their documents (and images), events
-// and registration. Both check the caller's credentials.
+// Stand-ins for the eligibility, registration, identity and assessment tests:
+// a Fineract with the loan product, clients, loans, documents and notes those
+// jobs read and create, and an LOS with opportunities, their documents (and
+// images), events, checks, assessments and registration. Both check the
+// caller's credentials.
 import { randomUUID } from "node:crypto";
 
 import { stub } from "./stub.mjs";
@@ -99,7 +100,7 @@ export async function fakeFineract() {
 
 /** An LOS with opportunities; `state` holds them, their documents, images and events. */
 export async function fakeLos() {
-  const state = { opportunities: [], documents: {}, images: {}, events: {}, registrations: [] };
+  const state = { opportunities: [], documents: {}, images: {}, events: {}, registrations: [], checks: [], assessments: [] };
   const server = await stub(({ method, path, headers, body }) => {
     if (headers.authorization !== `Bearer ${LOS_TOKEN}`) return [401, { detail: "unauthorized" }];
     let m;
@@ -122,6 +123,29 @@ export async function fakeLos() {
     }
     if (method === "GET" && (m = /^\/opportunities\/([^/]+)\/events$/.exec(path))) {
       return [200, { events: state.events[m[1]] || [] }];
+    }
+    // An identity check, with the move it calls for (valid: assessing,
+    // document_mismatch: paused with the reasons, request_document: none)
+    if (method === "POST" && (m = /^\/opportunities\/([^/]+)\/documents\/([^/]+)\/check$/.exec(path))) {
+      const o = find(m[1]);
+      state.checks.push({ id: o.id, documentId: m[2], ...body });
+      if (body.result === "valid") o.stage = "assessing";
+      if (body.result === "document_mismatch") {
+        Object.assign(o, { stage: "paused", reason_code: "document_mismatch", reason_note: body.reasons.map((r) => r.detail).join("; ") });
+      }
+      return [200, { document: { id: m[2], check_result: body.result }, opportunity: o }];
+    }
+    // An assessment, with the move it calls for (reject: paused with its first
+    // reason code); the same id again changes nothing
+    if (method === "POST" && (m = /^\/opportunities\/([^/]+)\/assessments$/.exec(path))) {
+      const o = find(m[1]);
+      if (!state.assessments.some((a) => a.id === body.id)) {
+        state.assessments.push({ opportunityId: o.id, ...body });
+        if (body.recommendation === "reject") {
+          Object.assign(o, { stage: "paused", reason_code: body.reasons[0].code, reason_note: body.reasons.map((r) => r.detail).join("; ") });
+        }
+      }
+      return [201, { assessment: { id: body.id }, opportunity: o }];
     }
     if (method === "POST" && (m = /^\/opportunities\/([^/]+)\/registration$/.exec(path))) {
       const o = find(m[1]);

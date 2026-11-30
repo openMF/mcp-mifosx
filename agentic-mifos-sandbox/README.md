@@ -35,6 +35,8 @@ It shows how agents can take part in lending while the rules, the guardrails and
 | | `conductor-intake` | The intake workflow's worker | — | `conductor` |
 | | `conductor-eligibility` | The eligibility workflow's worker | — | `conductor` |
 | | `conductor-registration` | The registration workflow's worker | — | `conductor` |
+| | `conductor-identity` | The identity workflow's worker (the vision model) | — | `conductor` |
+| | `conductor-assessment` | The assessment workflow's worker (the decision agent) | — | `conductor` |
 
 ## 2. Quick start
 
@@ -203,9 +205,9 @@ flowchart LR
 | `core` | yes | Fineract and its API clients: web app, worker, bootstrap, MCP servers, Conductor's eligibility and registration workers |
 | `lightning-db` | yes | Lightning, its setup jobs, its database |
 | `openfn` | yes | Lightning, worker, gateway, bootstrap |
-| `llm` | yes | Ollama, its download job, the worker |
+| `llm` | yes | Ollama, its download job, the worker, Conductor's identity worker |
 | `agents-llm` | yes | Ollama, the agents |
-| `openfn-agents` | yes | The worker, the agents' runners |
+| `openfn-agents` | yes | The worker, the agents' runners, Conductor's assessment worker |
 | `agent-<name>` | yes | One agent and its MCP server |
 | `los` | yes | The LOS and its database |
 | `los-api` | yes | The LOS and the workers of the opportunity workflows (OpenFn's, and Conductor's that call the LOS), without the database |
@@ -213,14 +215,14 @@ flowchart LR
 | `conductor` | yes | Conductor, its workers, the entry and the setup job: the server calls nothing else |
 | `web-app-edge`, `gateway-edge`, `los-edge`, `conductor-edge` | no | One service each, for its published port |
 | `lightning-edge` | no | Lightning and its setup job: published port, npm adaptor catalogue |
-| `host-ollama` | no | Only with `docker-compose.host-ollama.yml`: the worker, to reach an Ollama server on the Docker host. Otherwise the worker has no route out: its OpenFn adaptors are built into its image from a lockfile ([worker/](worker/)) |
+| `host-ollama` | no | Only with `docker-compose.host-ollama.yml`: the worker (and Conductor's identity worker), to reach an Ollama server on the Docker host. Otherwise the worker has no route out: its OpenFn adaptors are built into its image from a lockfile ([worker/](worker/)) |
 | `llm-egress` | no | Ollama, to download models |
 
 Every service also runs with a read-only file system, no Linux capabilities, no privilege escalation, a non-root user and memory and process limits; [scripts/check-hardening.py](scripts/check-hardening.py) checks all of it, and the network memberships above, in CI.
 
 ### 3.6 The commercial flow on Conductor
 
-With `--profile conductor`, the opportunity workflows also run on [Conductor OSS](https://conductor-oss.org), to compare the two engines on the same flow ([agentic-banking-conductor](../agentic-banking-conductor/README.md)). So far: intake, eligibility and registration. Both engines run against the same LOS and Fineract, as the same LOS callers and Fineract users, with the same rules, so a channel or an officer gets the same answers from either; only the way in and the run history differ.
+With `--profile conductor`, the opportunity workflows also run on [Conductor OSS](https://conductor-oss.org), to compare the two engines on the same flow ([agentic-banking-conductor](../agentic-banking-conductor/README.md)). All five opportunity workflows: intake, eligibility, identity, assessment and registration. Both engines run against the same LOS and Fineract, as the same LOS callers and Fineract users, with the same rules, so a channel or an officer gets the same answers from either; only the way in and the run history differ.
 
 ```mermaid
 flowchart LR
@@ -231,20 +233,22 @@ flowchart LR
   nginx -->|"/i/"| entry[conductor-entry]
   entry -->|"start, wait"| server
   server --> cdb[(conductor-db)]
-  worker[conductor-intake, -eligibility,<br/>-registration] -->|poll, results| server
+  worker[conductor-intake, -eligibility, -identity,<br/>-assessment, -registration] -->|poll, results| server
   worker -->|"each workflow's token"| los[LOS]
   worker -->|"agent-eligibility,<br/>agent-registration"| fineract[(Fineract)]
+  worker -->|"identity: the vision model"| ollama[(Ollama)]
+  worker -->|"assessment: its runner token"| agent[agent-decision]
 ```
 
 - **One task per OpenFn job**, with the job's code: each task gets the state the one before returned, as in OpenFn. Retries are off, as in OpenFn; each task has its job's time limits, and a task no worker picks up within 60 seconds times the workflow out
-- **One worker per workflow**, each with only its own credentials and networks: `conductor-intake` the LOS's intake token, on `los-api`; `conductor-eligibility` and `conductor-registration` their LOS token and their Fineract user (`agent-eligibility`, `agent-registration`, with the same roles as for OpenFn), on `los-api` and `core`. OpenFn's single worker receives every workflow's credentials from Lightning
-- **The CURP image stays out of Conductor**: registration's first task passes the document's id only, and the task that attaches the image in Fineract fetches it from the LOS itself. Conductor keeps every task's input and output, and shows them in a UI without a login; OpenFn passes the image through its run data instead (7.4)
+- **One worker per workflow**, each with only its own credentials and networks: `conductor-intake` the LOS's intake token, on `los-api`; `conductor-eligibility` and `conductor-registration` their LOS token and their Fineract user (`agent-eligibility`, `agent-registration`, with the same roles as for OpenFn), on `los-api` and `core`; `conductor-identity` the LOS's identity token and the vision model's server, on `los-api` and `llm`; `conductor-assessment` the LOS's assessment token and the decision agent's runner token, on `los-api` and `openfn-agents`. OpenFn's single worker receives every workflow's credentials from Lightning
+- **The CURP image stays out of Conductor**: the first identity and registration tasks pass the document's id only, and the task that sends the image to the vision model, or attaches it in Fineract, fetches it from the LOS itself. Conductor keeps every task's input and output, and shows them in a UI without a login; OpenFn passes the image through its run data instead (7.4)
 - **Fineract's self-signed certificate** is accepted by the Fineract client only (its own TLS agent, `FINERACT_SKIP_TLS_VERIFY`); the workers' other calls check certificates as usual
 - **The entry** (`conductor-entry`) starts workflows: Conductor OSS has no authentication, so channels and officers call `/i/<workflow>` with the same API keys as Lightning's webhooks, and get the same replies (4.10). Inside the sandbox, on the `conductor` network, Conductor's API has no authentication either (7.4)
 - **The UI on 8100 is read-only**: the container's nginx ([conductor/nginx/default.conf](conductor/nginx/default.conf)) passes only GET requests to the API, and refuses the GETs that change something (polling for a task, the scheduler's and the server's admin) and any path with parameters (`;`). Conductor's own port is not published
 - **The server** (3.34, Postgres only: no Redis or Elasticsearch) reaches only its database; JavaScript in a workflow cannot reach Java (`CONDUCTOR_APP_GRAALJS_RESTRICTEDHOSTACCESS`); one evaluation of a workflow runs at a time, locked in Postgres
 
-Measured in November 2026 on the laptop of 4.9: the profile uses about 0.65 GB (the server 400 MiB, its database 100 MiB, the entry and each worker 30 to 50 MiB), and the server starts in about 45 seconds. Idle, the server and its database take about 10% of a CPU core each, polling their queues; Lightning idles below 1%.
+Measured in November 2026 on the laptop of 4.9: the profile uses about 0.75 GB (the server 400 MiB, its database 100 MiB, the entry and each of the five workers 30 to 50 MiB), and the server starts in about 45 seconds. Idle, the server and its database take about 10% of a CPU core each, polling their queues; Lightning idles below 1%.
 
 ## 4. Using it
 
@@ -459,6 +463,29 @@ curl -s -X POST localhost:8100/i/registration -H "x-api-key: $KEY" -H 'Content-T
 
 The answers are the ones 4.4 and 4.7 describe, with the workflow's id in `meta`. Checked in November 2026 with each case on each engine (the states built through the LOS's officer API): eligibility's `advance`, `request_data`, `not_eligible` (currency, amount, and an application already pending for a client registered in the same run), `not_qualifying` and an unknown id; registration's `registered`, a second registration (`not_qualified`), `not_qualified`, `identity_not_checked`, `invalid` (currency) and `needs_review` (`phone_in_use`). Both engines gave the same answers and left the same stage and reason in the LOS; in Fineract, Conductor's registration left the client with the CURP image under Documents, the loan application pending approval and the note for Credit. With the channels' key, the entry answers 401.
 
+### 4.12 Identity and assessment on Conductor
+
+The same requests as in 4.5 and 4.6, to Conductor's entry instead of Lightning's webhooks, with the officers' key. Both answer at once, as Lightning does (`200 {"workflow_id": ...}`, where Lightning answers `{"work_order_id": ...}`), and the result is recorded in the LOS:
+
+```bash
+AUTH="Authorization: Bearer $(grep '^LOS_OFFICER_TOKEN=' .env | cut -d= -f2-)"
+KEY=$(grep '^OPENFN_OFFICER_API_KEY=' .env | cut -d= -f2-)
+ID=<id of an opportunity in documents, with its CURP constancia uploaded>
+curl -s -X POST localhost:8100/i/identity -H "x-api-key: $KEY" -H 'Content-Type: application/json' -d "{\"opportunity_id\": \"$ID\"}"
+curl -s localhost:8090/opportunities/$ID/documents -H "$AUTH"      # the check, once the run has finished
+ID=<id of an opportunity in assessing>
+curl -s -X POST localhost:8100/i/assessment -H "x-api-key: $KEY" -H 'Content-Type: application/json' -d "{\"opportunity_id\": \"$ID\"}"
+curl -s localhost:8090/opportunities/$ID/assessments -H "$AUTH"    # the assessment, once the run has finished
+```
+
+Checked in November 2026 on each engine, one after the other (the states built through the LOS's officer API):
+
+- Identity, with the vision model (`qwen2.5vl:3b`) reading constancias drawn by `scripts/demo_constancia.py`: a valid one (`valid`, on to `assessing`) and one with someone else's CURP (`document_mismatch`, `curp_mismatch`, paused). Each read took about 3 to 5 minutes on the laptop of 4.9, on either engine
+- Assessment with the decision agent stopped (the rules decide, `rules-fallback`): `consent_missing`, approve (score 720), refer (610), reject (520) and reject (delinquent)
+- Assessment with the decision agent running (`llama3.2:3b`): approve on both engines, with `source` `agent-decision` (the agent looked the applicant up with `search_clients`, so its answer counted), in about 1 to 3 minutes
+
+Both engines recorded the same check, assessment and stage in the LOS, and Conductor's database held no CURP image afterwards. With the channels' key, the entry answers 401.
+
 ## 5. Operating
 
 **Health and logs**: `docker compose ps` and `docker compose logs -f <service>`. The OpenFn jobs' own output (`console.log`) is in Lightning's run view, not in the worker's logs. The Conductor workers' lines are in both: each task's logs in Conductor's UI, and `docker compose logs conductor-<workflow>`.
@@ -510,7 +537,7 @@ docker volume rm agentic-mifos-sandbox_conductor-db-data   # if the conductor pr
 - **A submit returns 500, and the gateway log shows `OpenFn webhook trigger failed: 401` or `404 ... Webhook not found`**: the gateway's API key is not the triggers' key. Run `docker compose --profile ollama up -d`, which applies `OPENFN_WEBHOOK_API_KEY` from `.env` to both.
 - **A Conductor workflow ends `TIMED_OUT` with "Task poll timed out"**, and the entry answered 504: its worker was not running. Check `docker compose --profile conductor ps`, start it (`docker compose --profile conductor up -d conductor-<workflow>`) and send the request again.
 - **The entry answers 502 `conductor_error`**: Conductor refused the request; callers get only the code, and `docker compose logs conductor-entry` shows Conductor's status. With `Conductor answered 404` there, the workflow is not defined in Conductor, for example after its database was reset while the entry kept running: run `docker compose --profile conductor up -d`, which runs `conductor-setup` again. (`conductor_unavailable` means Conductor did not answer: see `docker compose logs conductor`.)
-- **An identity check records no result**: its run in Lightning failed, most often because the vision model did not answer within 9 minutes (not enough free memory, see the entry above, or a slower CPU), or because the LOS refused the check (409) after a newer upload or an edit of the CURP or name during the run. The document stays unchecked and the opportunity in `documents`; ask again once Ollama answers.
+- **An identity check records no result**: its run failed (in Lightning, or on Conductor at http://localhost:8100, where the task's reason reads "ran past its time limit" when the model was too slow), most often because the vision model did not answer within 9 minutes (not enough free memory, see the entry above, or a slower CPU), or because the LOS refused the check (409) after a newer upload or an edit of the CURP or name during the run. The document stays unchecked and the opportunity in `documents`; ask again once Ollama answers.
 - **An opportunity workflow's runs fail, and their log in Lightning shows a 401 from the LOS**: the `los` or `los-<workflow>` credential does not hold the LOS's current `LOS_INTAKE_TOKEN` or `LOS_<WORKFLOW>_TOKEN`, for example after it was edited in Lightning. Delete that credential in Lightning and run `docker compose up -d`: the bootstrap creates it again from `.env`.
 - **An assessment says `consent_missing`**: the client's bureau consent is not recorded. Record it (`POST /opportunities/{id}/consents/bureau`) and ask again. If the consent was recorded while an assessment run was going, the LOS refuses that run's `consent_missing` (409), and the run fails: ask again.
 - **An assessment's agent says `rules-fallback`**: the decision agent was not used, and `agent.error` says why (unreachable, over 260 s, no Fineract lookup, another answer shape). The rules decided, as they would without an agent.
@@ -588,7 +615,7 @@ This is a local evaluation sandbox. The model below says what protects what toda
 - **No TLS between services**, and Fineract's self-signed certificate is not verified (by the OpenFn jobs, and by Conductor's Fineract client only)
 - **Application data and the callback secret are stored in Lightning's run data** (the webhook bodies), and so are identity document images, which pass through it from the LOS to the vision model and to Fineract. Lightning can erase run data per project, which would also affect every workflow's history
 - **The OpenFn worker can stop claiming runs after a reconnect** (a ws-worker bug, still in 1.30.0): a watchdog restarts it after 20 minutes without output. Cases submitted meanwhile turn `FAILED` and must be submitted again
-- **Agents can reach each other's runners** on `agents-llm` / `openfn-agents`; each runner requires its own token
+- **Agents can reach each other's runners** on `agents-llm` / `openfn-agents` (where Conductor's assessment worker is too); each runner requires its own token
 - **Conductor's API needs no login inside the sandbox** (`--profile conductor`): on the `conductor` network, the entry, the setup job and every worker can start, stop or change any workflow and claim or answer any task. Only the published port is limited (read-only, and workflows start through the entry with a key). So each worker's credentials are its own, but its workflows are not protected from another worker: one that is compromised can start a registration, or answer a task so that the next one acts on forged data. OpenFn's single worker holds every workflow's credentials at once. Limiting each worker to its own task types would take an authenticating proxy in front of Conductor's API
 - **Conductor's UI needs no login** (`--profile conductor`): Conductor OSS has no authentication. The UI is read-only, but anyone on the host can read every workflow's input and output there, which hold applicants' names, CURPs and phone numbers. Lightning's UI requires a login
 

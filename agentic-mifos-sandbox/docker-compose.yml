@@ -1088,6 +1088,61 @@ services:
     stop_grace_period: 255s
     restart: unless-stopped
 
+  # The vision model. Its read takes minutes and writes nothing (the check is
+  # recorded by the next task, in one call), so a stop waits as for a 60 s
+  # task: a read cut by a stop fails that run, and the officer asks again.
+  conductor-identity:
+    <<: *conductor-node
+    command: ["src/worker.mjs", "identity"]
+    depends_on:
+      conductor-setup:
+        condition: service_completed_successfully
+      los:
+        condition: service_healthy
+    environment:
+      CONDUCTOR_URL: http://conductor:8080
+      LOS_URL: http://los:8000
+      LOS_TOKEN: ${LOS_IDENTITY_TOKEN}
+      # The same server and model as the OpenFn identity workflow's
+      OLLAMA_URL: ${OLLAMA_URL:-http://ollama:11434}
+      OLLAMA_VISION_MODEL: *ollama-vision-model
+      WORKER_CONCURRENCY: ${CONDUCTOR_WORKER_CONCURRENCY:-2}
+      WORKER_DRAIN_SECONDS: "188"
+    # Lets OLLAMA_URL point at an Ollama server on the Docker host, as for the
+    # OpenFn worker; reaching it also takes docker-compose.host-ollama.yml
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    # los-api: the LOS (the opportunity, the CURP image, the check); llm: Ollama
+    networks: [conductor, los-api, llm]
+    mem_limit: 128m
+    restart: unless-stopped
+
+  # The decision agent, through its runner. Its answer takes minutes and
+  # writes nothing (the assessment is recorded by the next task, in one call):
+  # a stop waits as for a 60 s task, as for identity.
+  conductor-assessment:
+    <<: *conductor-node
+    command: ["src/worker.mjs", "assessment"]
+    depends_on:
+      conductor-setup:
+        condition: service_completed_successfully
+      los:
+        condition: service_healthy
+    environment:
+      CONDUCTOR_URL: http://conductor:8080
+      LOS_URL: http://los:8000
+      LOS_TOKEN: ${LOS_ASSESSMENT_TOKEN}
+      # Without the agent (the ollama profile off), its calls fail and the rules decide
+      AGENT_DECISION_URL: http://agent-decision:8080
+      AGENT_DECISION_TOKEN: ${AGENT_DECISION_TOKEN:?run scripts/gen-secrets.sh}
+      WORKER_CONCURRENCY: ${CONDUCTOR_WORKER_CONCURRENCY:-2}
+      WORKER_DRAIN_SECONDS: "188"
+    # los-api: the LOS; openfn-agents: the agents' runners (the network keeps
+    # its name: the OpenFn worker reaches the runner on it too)
+    networks: [conductor, los-api, openfn-agents]
+    mem_limit: 128m
+    restart: unless-stopped
+
 networks:
   fineract-db:
     internal: true

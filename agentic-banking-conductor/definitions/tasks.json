@@ -61,5 +61,68 @@
     "responseTimeoutSeconds": 60,
     "pollTimeoutSeconds": 60,
     "timeoutPolicy": "TIME_OUT_WF"
+  },
+  {
+    "name": "identity_read_document",
+    "description": "Read the newest CURP document from the LOS (OpenFn job read-document)",
+    "retryCount": 0,
+    "timeoutSeconds": 60,
+    "responseTimeoutSeconds": 60,
+    "pollTimeoutSeconds": 60,
+    "timeoutPolicy": "TIME_OUT_WF"
+  },
+  {
+    "name": "identity_read_curp",
+    "description": "Read the CURP with the vision model (OpenFn job read-curp)",
+    "retryCount": 0,
+    "timeoutSeconds": 600,
+    "responseTimeoutSeconds": 600,
+    "pollTimeoutSeconds": 60,
+    "timeoutPolicy": "TIME_OUT_WF"
+  },
+  {
+    "name": "identity_record_check",
+    "description": "Apply the document rules and record the result (OpenFn job record-check)",
+    "retryCount": 0,
+    "timeoutSeconds": 60,
+    "responseTimeoutSeconds": 60,
+    "pollTimeoutSeconds": 60,
+    "timeoutPolicy": "TIME_OUT_WF"
+  },
+  {
+    "name": "assessment_read_opportunity",
+    "description": "Read the opportunity in assessing from the LOS (OpenFn job read-opportunity)",
+    "retryCount": 0,
+    "timeoutSeconds": 60,
+    "responseTimeoutSeconds": 60,
+    "pollTimeoutSeconds": 60,
+    "timeoutPolicy": "TIME_OUT_WF"
+  },
+  {
+    "name": "assessment_bureau_and_rules",
+    "description": "Query the bureau and apply the rules (OpenFn job bureau-and-rules)",
+    "retryCount": 0,
+    "timeoutSeconds": 60,
+    "responseTimeoutSeconds": 60,
+    "pollTimeoutSeconds": 60,
+    "timeoutPolicy": "TIME_OUT_WF"
+  },
+  {
+    "name": "assessment_decision_support",
+    "description": "Decision support: agent-decision and the guardrail (OpenFn job decision-support)",
+    "retryCount": 0,
+    "timeoutSeconds": 300,
+    "responseTimeoutSeconds": 300,
+    "pollTimeoutSeconds": 60,
+    "timeoutPolicy": "TIME_OUT_WF"
+  },
+  {
+    "name": "assessment_record_assessment",
+    "description": "Record the assessment in the LOS (OpenFn job record-assessment)",
+    "retryCount": 0,
+    "timeoutSeconds": 60,
+    "responseTimeoutSeconds": 60,
+    "pollTimeoutSeconds": 60,
+    "timeoutPolicy": "TIME_OUT_WF"
   }
 ]
