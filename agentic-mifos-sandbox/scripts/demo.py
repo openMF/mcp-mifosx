@@ -325,6 +325,12 @@ class Demo:
             return f"{self.ui}/execution/{run_id}" if run_id else f"{self.ui} -> Executions"
         return f"{self.ui} -> History"
 
+    def show_run(self, workflow_id: str | None) -> None:
+        """On Conductor, the page of the workflow just asked. On OpenFn
+        nothing: its runs are found in Lightning's History."""
+        if workflow_id:
+            self.screen.line(f"workflow {workflow_id}: see {self.run_page(workflow_id)}")
+
     def after_run(self, name: str, status: int, answer: dict, wait_on_timeout: bool = False) -> dict | None:
         """The result of a workflow that answers when its run has finished. Both
         engines reply {"data": ..., "meta": {"state": ...}}, and HTTP 504 with
@@ -336,6 +342,7 @@ class Demo:
         page = self.run_page(meta.get("workflow_id"))
         if status == 504 and answer.get("error") == "timeout":
             if wait_on_timeout:
+                self.show_run(meta.get("workflow_id"))
                 return None
             raise Failed(f"the {name} run did not finish within the {self.engine['door']}'s reply deadline: see {page}")
         state = meta.get("state")
@@ -344,6 +351,7 @@ class Demo:
             raise Failed(f"the {name} run ended {state} in {self.engine['ui']}{reason}: see {page} for its log")
         if not 200 <= status < 300:
             raise Failed(f"the {name} {self.engine['door']} answered {status}: {answer}")
+        self.show_run(meta.get("workflow_id"))
         return answer.get("data") or {}
 
     def officer_hook(self, name: str, opportunity_id: str) -> tuple[int, dict]:
@@ -355,6 +363,7 @@ class Demo:
         status, answer = self.officer_hook(name, opportunity_id)
         if not 200 <= status < 300:
             raise Failed(f"the {name} {self.engine['door']} answered {status}: {answer}")
+        self.show_run(answer.get("workflow_id"))
         return answer
 
     def fineract(self, path: str):
@@ -417,9 +426,7 @@ class Demo:
 
     def vision_check(self, opportunity_id: str, document_id: str) -> dict:
         answer = self.started("identity", opportunity_id)
-        if self.config["engine"] == "conductor":
-            self.screen.line(f"workflow {answer.get('workflow_id', '?')}: see {self.run_page(answer.get('workflow_id'))}")
-        else:
+        if self.config["engine"] == "openfn":
             self.screen.line(f"work order {answer.get('work_order_id', '?')}: see Lightning ({self.run_page()})")
 
         def checked():

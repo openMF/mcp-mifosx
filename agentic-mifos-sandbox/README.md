@@ -272,7 +272,8 @@ Both engines run the same five opportunity workflows, with the same rules, again
 | **Credentials** | One worker gets every workflow's credentials from Lightning | One worker per workflow, with only its own |
 | **Inside the sandbox** | The worker signs in to Lightning with a shared secret | Conductor's API needs no login: a worker can start any workflow or answer any task (7.4) |
 | **UI and history** | Lightning's UI, with a login | Read-only, without a login (127.0.0.1 only): each task's input, output and logs |
-| **Personal data in run data** | The CURP image passes through the run's state | Never in Conductor: fetched inside the task that needs it |
+| **The CURP image in run data** | It passes through the run's state | Never in Conductor: fetched inside the task that needs it |
+| **The applicant's details in run data** | Names, CURPs and phone numbers in each run's input and state, in Lightning's UI behind its login (7.4) | The same in each workflow's input and each task's input and output, which anyone on the host can read in its UI (7.4) |
 | **Limits and retries** | Each run at most 900 s; no retries | Each task its own limit; retries off, but settable per task; a task no worker picks up within 60 s times the workflow out |
 | **Scaling** (not measured) | One worker runs every workflow, two runs at a time (`LIGHTNING_WORKER_CAPACITY`): more capacity, or more workers | Each workflow's worker scales on its own, polling its own queue |
 | **Licence** | LGPL-3.0 (the worker: ISC) | Apache-2.0 |
