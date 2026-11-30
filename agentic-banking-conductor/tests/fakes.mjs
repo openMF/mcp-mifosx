@@ -53,8 +53,10 @@ export async function fakeFineract() {
         return [403, { userMessageGlobalisationCode: "error.msg.client.duplicate.mobileNo" }];
       }
       const id = ++state.nextId;
+      // Fineract's displayName: the first, middle and last names
       state.clients.push({ id, accountNo: `C${id}`, externalId: body.externalId, mobileNo: body.mobileNo,
         firstname: body.firstname, lastname: body.lastname, officeId: body.officeId,
+        displayName: [body.firstname, body.middlename, body.lastname].filter(Boolean).join(" "),
         status: { code: "clientStatusType.active", value: "Active" } });
       return [200, { clientId: id, resourceId: id }];
     }

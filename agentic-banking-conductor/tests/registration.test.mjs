@@ -95,6 +95,13 @@ test("not_qualified, identity_not_checked, invalid: nothing is created in Finera
   ({ result } = await run({ opportunity_id: edited.id }));
   assert.equal(result.reasons[0].detail, "the CURP changed since the document was checked");
 
+  // The LOS keeps the document valid when the name is edited after the check
+  const renamed = qualified().o;
+  renamed.full_name = "Ana Ruiz Pérez";
+  ({ result } = await run({ opportunity_id: renamed.id }));
+  assert.deepEqual([result.decision, result.reasons],
+    ["identity_not_checked", [{ code: "identity_not_checked", detail: "the name changed since the document was checked" }]]);
+
   const incomplete = qualified({ term_months: null }).o;
   ({ result } = await run({ opportunity_id: incomplete.id }));
   assert.deepEqual([result.decision, result.reasons], ["invalid", [{ code: "missing", detail: "term_months is missing" }]]);
@@ -109,12 +116,51 @@ test("not_qualified, identity_not_checked, invalid: nothing is created in Finera
 
 test("a returning applicant's client is reused, and activated if pending", async () => {
   const { o } = qualified();
-  fineract.state.clients.push({ id: 1, accountNo: "C1", externalId: o.national_id,
+  fineract.state.clients.push({ id: 1, accountNo: "C1", externalId: o.national_id, displayName: "María José López García",
     status: { code: "clientStatusType.pending", value: "Pending" } });
   const { result } = await run({ opportunity_id: o.id });
   assert.deepEqual([result.decision, result.clientId], ["registered", 1]);
   assert.equal(fineract.state.clients[0].status.code, "clientStatusType.active");
   assert.equal(fineract.state.clients.length, 1, "no second client");
+});
+
+test("a returning applicant's name, written differently, is the same as the identity check compares names", async () => {
+  // Case and accents, the order of the words, a second surname left out
+  for (const displayName of ["MARIA JOSE LOPEZ GARCIA", "López García María José", "María José López"]) {
+    Object.assign(fineract.state, { clients: [], loans: [] });
+    const { o } = qualified();
+    fineract.state.clients.push({ id: 1, accountNo: "C1", externalId: o.national_id, displayName,
+      status: { code: "clientStatusType.active", value: "Active" } });
+    const { result } = await run({ opportunity_id: o.id });
+    assert.deepEqual([result.decision, result.clientId], ["registered", 1], displayName);
+  }
+  // Without a displayName, the name's parts
+  Object.assign(fineract.state, { clients: [], loans: [] });
+  const { o } = qualified();
+  fineract.state.clients.push({ id: 1, accountNo: "C1", externalId: o.national_id, firstname: "María", middlename: "José",
+    lastname: "López García", status: { code: "clientStatusType.active", value: "Active" } });
+  assert.equal((await run({ opportunity_id: o.id })).result.decision, "registered");
+  // An edit of the LOS name that the identity check would still find the same
+  Object.assign(fineract.state, { clients: [], loans: [] });
+  const shortened = qualified().o;
+  shortened.full_name = "maria jose lopez";
+  assert.equal((await run({ opportunity_id: shortened.id })).result.decision, "registered");
+});
+
+test("needs_review: a client with this CURP under another name, and nothing is written", async () => {
+  for (const displayName of ["María José Lopes García", "Ana Ruiz Pérez", "María"]) {
+    Object.assign(fineract.state, { clients: [], loans: [] });
+    fineract.requests.length = 0;
+    const { o } = qualified();
+    fineract.state.clients.push({ id: 1, accountNo: "C1", externalId: o.national_id, displayName,
+      status: { code: "clientStatusType.pending", value: "Pending" } });
+    const { result } = await run({ opportunity_id: o.id });
+    assert.deepEqual([result.decision, result.reasons], ["needs_review",
+      [{ code: "client_name_mismatch", detail: "client C1 with this CURP has another name in Fineract" }]], displayName);
+    assert.equal(created().length, 0, "nothing written, not even the pending client's activation");
+    assert.equal(fineract.state.clients[0].status.code, "clientStatusType.pending");
+  }
+  assert.equal(los.state.registrations.length, 0);
 });
 
 test("needs_review: a closed client, a loan that differs, or a mobile number another client has", async () => {
@@ -131,6 +177,20 @@ test("needs_review: a closed client, a loan that differs, or a mobile number ano
     numberOfRepayments: 12, status: { value: "Submitted and pending approval", pendingApproval: true } });
   ({ result } = await run({ opportunity_id: conflict.id }));
   assert.deepEqual([result.decision, result.reasons[0].code], ["needs_review", "loan_conflict"]);
+  // Another client's loan is found before anything is written: no client or document is left behind
+  assert.equal(created().length, 0, "nothing written for another client's loan");
+
+  // The client found by CURP, pending, and a loan with the opportunity's external ID that is another client's
+  Object.assign(fineract.state, { clients: [], loans: [] });
+  const pending = qualified().o;
+  fineract.state.clients.push({ id: 2, accountNo: "C2", externalId: pending.national_id, displayName: pending.full_name,
+    status: { code: "clientStatusType.pending", value: "Pending" } });
+  fineract.state.loans.push({ id: 10, accountNo: "L10", clientId: 999, externalId: pending.external_id, principal: 5000,
+    numberOfRepayments: 12, status: { value: "Submitted and pending approval", pendingApproval: true } });
+  ({ result } = await run({ opportunity_id: pending.id }));
+  assert.deepEqual([result.decision, result.reasons[0].code], ["needs_review", "loan_conflict"]);
+  assert.equal(fineract.state.clients[0].status.code, "clientStatusType.pending", "the client is not activated");
+  assert.equal(created().length, 0, "nothing written");
 
   Object.assign(fineract.state, { clients: [], loans: [] });
   fineract.state.clients.push({ id: 5, accountNo: "C5", externalId: "SOMEONEELSE", mobileNo: "+525599990000",
