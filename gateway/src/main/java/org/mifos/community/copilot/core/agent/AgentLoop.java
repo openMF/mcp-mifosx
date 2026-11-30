@@ -156,7 +156,7 @@ public final class AgentLoop {
         LlmToolCall call = approval.toolCall();
 
         if (!approved) {
-            conversations.append(fingerprint, conversationId, toolResultMessage(call,
+            conversations.recordApprovalResult(fingerprint, conversationId, toolResultMessage(call,
                     "{\"status\":\"cancelled\",\"detail\":\"The officer rejected this action. Nothing was executed.\"}"));
             drive(conversationId, screenContext, context, sink);
             return;
@@ -182,7 +182,7 @@ public final class AgentLoop {
             approvals.restore(approval);
             return;
         }
-        if (status == ExecStatus.APP_ERROR && nothingWasSent(conversationId, fingerprint)) {
+        if (status == ExecStatus.PREPARATION_FAILED) {
             // Rejected before the request left, so the officer can fix the problem and decide
             // again on the same card rather than starting over.
             approvals.restore(approval);
@@ -219,6 +219,8 @@ public final class AgentLoop {
         OK,
         /** Fineract rejected it (validation/business error), recorded for the model to explain. */
         APP_ERROR,
+        /** Request preparation failed before the operation was sent. */
+        PREPARATION_FAILED,
         /** The officer's session expired, so the turn already ended with AUTH_EXPIRED. */
         AUTH_FAILED,
         /** The request was sent and no answer came back, so nobody knows whether it ran. */
@@ -368,8 +370,12 @@ public final class AgentLoop {
         sink.emit(StreamEvent.toolCall(tool.name(), tool.stepLabel(false), "started", !tool.write(), -1));
         long startedAt = System.currentTimeMillis();
         String outcome;
+        boolean preparationFailed = false;
         try {
             outcome = executor.execute(tool, call.arguments(), context, idempotencyKey);
+        } catch (ToolExecutionException.PreparationFailure e) {
+            preparationFailed = true;
+            outcome = "{\"error\":" + jsonQuote(e.getMessage()) + "}";
         } catch (ToolExecutionException e) {
             if (e.isAuthFailure()) {
                 sink.emit(StreamEvent.error(ErrorCode.AUTH_EXPIRED,
@@ -386,16 +392,21 @@ public final class AgentLoop {
                 outcome = "{\"error\":" + jsonQuote(e.getMessage()) + "}";
             }
         } catch (RuntimeException e) {
-            // Something went wrong building the request, so nothing was sent. Report it as a
-            // rejection, which is what it is, rather than letting it escape and end the turn
-            // with no explanation and the card already spent.
             outcome = "{\"error\":" + jsonQuote(e.getMessage() == null ? "The request could not be prepared."
                     : e.getMessage()) + "}";
         }
         sink.emit(StreamEvent.toolCall(tool.name(), tool.stepLabel(true), "finished", !tool.write(),
                 System.currentTimeMillis() - startedAt));
-        conversations.append(fingerprint, conversationId, toolResultMessage(call, outcome));
+        Map<String, Object> result = toolResultMessage(call, outcome);
+        if (idempotencyKey != null) {
+            conversations.recordApprovalResult(fingerprint, conversationId, result);
+        } else {
+            conversations.append(fingerprint, conversationId, result);
+        }
         emitNavigationCard(tool, call, outcome, sink, rows);
+        if (preparationFailed) {
+            return ExecStatus.PREPARATION_FAILED;
+        }
         return isErrorOutcome(outcome) ? ExecStatus.APP_ERROR : ExecStatus.OK;
     }
 
@@ -617,23 +628,6 @@ public final class AgentLoop {
             }
         }
         return name.toString();
-    }
-
-    /**
-     * Whether the last recorded outcome was a refusal raised before anything reached Fineract.
-     *
-     * <p>Those are worth putting the card back for: nothing ran, and the officer may be able
-     * to correct what caused it. A refusal from Fineract itself is a decision, and the card
-     * stays spent.
-     */
-    private boolean nothingWasSent(String conversationId, String fingerprint) {
-        List<Map<String, Object>> messages = conversations.messages(fingerprint, conversationId);
-        if (messages.isEmpty()) {
-            return false;
-        }
-        Object content = messages.get(messages.size() - 1).get("content");
-        String text = content == null ? "" : String.valueOf(content);
-        return text.contains("could not be prepared") || text.contains("not one you can work in");
     }
 
     /**

@@ -10,6 +10,7 @@ package org.mifos.community.copilot.core;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mifos.community.copilot.core.agent.AgentLoop;
 import org.mifos.community.copilot.core.agent.EventSink;
@@ -19,10 +20,12 @@ import org.mifos.community.copilot.core.auth.CallContext;
 import org.mifos.community.copilot.core.contract.StreamEvent;
 import org.mifos.community.copilot.core.convo.ConversationStore;
 import org.mifos.community.copilot.core.llm.LlmClient;
+import org.mifos.community.copilot.core.llm.LlmException;
 import org.mifos.community.copilot.core.llm.LlmResult;
 import org.mifos.community.copilot.core.llm.LlmToolCall;
 import org.mifos.community.copilot.core.tools.Display;
 import org.mifos.community.copilot.core.tools.ToolDefinition;
+import org.mifos.community.copilot.core.tools.ToolExecutionException;
 import org.mifos.community.copilot.core.tools.ToolExecutor;
 import org.mifos.community.copilot.core.tools.ToolManifest;
 
@@ -350,6 +353,40 @@ class AgentLoopTest {
         assertThat(executor.executed).hasSize(approve ? 1 : 0);
     }
 
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = "Invalid request URI")
+    void aFullSizeBatchCanBeRetriedAfterRepeatedPreparationFailures(String failureMessage) {
+        llm.enqueue(new LlmResult("", approvalBatch(39)));
+        loop().runTurn(null, "approve loan 42", Map.of(), officer, sink);
+        StreamEvent card = sink.only("action_card");
+        String cardId = String.valueOf(card.data().get("card_id"));
+
+        executor.preparationFailure = new ToolExecutionException.PreparationFailure(
+                new IllegalArgumentException(failureMessage));
+        for (int attempt = 0; attempt < 2; attempt++) {
+            llm.summaryFailure = new LlmException("Model unavailable", null);
+            RecordingSink decision = new RecordingSink();
+            loop().resume(cardId, true, Map.of(), officer, decision);
+            assertThat(decision.only("error").data()).containsEntry("code", "LLM_UNAVAILABLE");
+        }
+
+        executor.preparationFailure = null;
+        llm.enqueue(new LlmResult("Approved.", List.of()));
+        RecordingSink success = new RecordingSink();
+        loop().resume(cardId, true, Map.of(), officer, success);
+        assertThat(success.names()).contains("done").doesNotContain("error");
+        assertThat(llm.lastMessages.stream().filter(message -> "tool".equals(message.get("role")))
+                .map(message -> message.get("tool_call_id"))).hasSize(39).doesNotHaveDuplicates();
+        assertThat(unansweredIn(llm.lastMessages)).isEmpty();
+        assertThat(executor.lastIdempotencyKey).isEqualTo(card.data().get("idempotency_key"));
+
+        RecordingSink duplicate = new RecordingSink();
+        loop().resume(cardId, true, Map.of(), officer, duplicate);
+        assertThat(duplicate.only("error").data()).containsEntry("code", "PERMISSION_DENIED");
+        assertThat(executor.executed).containsExactly("write_tool");
+    }
+
     @Test
     void abandoningAFullSizeBatchLeavesNoOrphanedResults() {
         String conversationId = openConversation();
@@ -432,6 +469,7 @@ class AgentLoopTest {
     private static final class ScriptedLlm implements LlmClient {
         private final Deque<LlmResult> queue = new ArrayDeque<>();
         private List<Map<String, Object>> lastMessages = List.of();
+        private LlmException summaryFailure;
 
         void enqueue(LlmResult result) {
             queue.add(result);
@@ -440,8 +478,13 @@ class AgentLoopTest {
         @Override
         public LlmResult complete(List<Map<String, Object>> messages, List<Map<String, Object>> tools,
                 java.util.function.Consumer<String> onToken, java.util.function.Consumer<String> onReasoning,
-                java.util.function.BooleanSupplier cancelled) {
+                java.util.function.BooleanSupplier cancelled) throws LlmException {
             lastMessages = List.copyOf(messages);
+            if (summaryFailure != null) {
+                LlmException failure = summaryFailure;
+                summaryFailure = null;
+                throw failure;
+            }
             LlmResult result = queue.poll();
             if (result == null) {
                 return new LlmResult("(no scripted response)", List.of());
@@ -467,6 +510,7 @@ class AgentLoopTest {
         private final List<String> executed = new ArrayList<>();
         private String lastIdempotencyKey;
         private String nextResult = "{\"ok\":true}";
+        private ToolExecutionException.PreparationFailure preparationFailure;
 
         /** What the account lookup would return; empty simulates an enrichment that failed. */
         private Map<String, String> enrichment = orderedEnrichment();
@@ -481,7 +525,10 @@ class AgentLoopTest {
 
         @Override
         public String execute(ToolDefinition tool, Map<String, Object> args, CallContext context,
-                String idempotencyKey) {
+                String idempotencyKey) throws ToolExecutionException {
+            if (preparationFailure != null) {
+                throw preparationFailure;
+            }
             executed.add(tool.name());
             lastIdempotencyKey = idempotencyKey;
             return nextResult;

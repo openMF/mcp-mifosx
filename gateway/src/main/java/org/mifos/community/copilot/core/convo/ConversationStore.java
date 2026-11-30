@@ -73,12 +73,45 @@ public final class ConversationStore {
     }
 
     public void append(String fingerprint, String conversationId, Map<String, Object> message) {
+        append(fingerprint, conversationId, message, false);
+    }
+
+    /** Record a decision, updating the existing result if the officer retried the same card. */
+    public void recordApprovalResult(String fingerprint, String conversationId, Map<String, Object> message) {
+        append(fingerprint, conversationId, message, true);
+    }
+
+    private void append(String fingerprint, String conversationId, Map<String, Object> message,
+            boolean approvalResult) {
         Map<String, List<Map<String, Object>>> conversations = userStore(fingerprint);
         List<Map<String, Object>> messages;
         synchronized (conversations) {
             messages = conversations.computeIfAbsent(conversationId, (id) -> new ArrayList<>());
         }
         synchronized (messages) {
+            if (approvalResult) {
+                Object callId = message.get("tool_call_id");
+                int previousResult = -1;
+                boolean hasCall = false;
+                for (int i = messages.size() - 1; i >= 0; i--) {
+                    Map<String, Object> entry = messages.get(i);
+                    if (entry.get("tool_calls") instanceof List<?> calls) {
+                        hasCall = calls.stream().anyMatch(call ->
+                                call instanceof Map<?, ?> fields && callId.equals(fields.get("id")));
+                        break;
+                    }
+                    if (callId.equals(entry.get("tool_call_id"))) {
+                        previousResult = i;
+                    }
+                }
+                if (!hasCall) {
+                    return; // The original call is no longer in history.
+                }
+                if (previousResult >= 0) {
+                    messages.set(previousResult, message);
+                    return;
+                }
+            }
             messages.add(message);
             int cutoff = messages.size() - MAX_MESSAGES;
             if (cutoff > 0) {
