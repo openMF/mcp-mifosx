@@ -16,6 +16,16 @@
 /** What the workflow's tasks need from the worker's environment. */
 export const needs = ["los", "fineract"];
 
+// Two names are the same as the identity check compares them (identity.mjs):
+// accents, case, punctuation and word order aside, every word of the shorter
+// is in the longer (a second surname may be missing), with at least two words.
+const nameWords = (s) => (s || "").normalize("NFD").replace(/[̀-ͯ]/g, "")
+  .toUpperCase().replace(/[^A-Z ]/g, " ").split(/\s+/).filter(Boolean);
+const sameName = (a, b) => {
+  const [shorter, longer] = [nameWords(a), nameWords(b)].sort((x, y) => x.length - y.length);
+  return shorter.length >= 2 && shorter.every((word) => longer.includes(word));
+};
+
 // An officer asks for a qualified opportunity to be registered in Fineract:
 // { "opportunity_id": "<id in the LOS>" }. Three tasks, as the OpenFn jobs:
 // this one reads the opportunity, its documents and events from the LOS and
@@ -58,6 +68,10 @@ async function readAndCheck(state, { los }) {
   if (read.curpClave !== opportunity.national_id) {
     return stop("identity_not_checked", [{ code: "identity_not_checked", detail: "the CURP changed since the document was checked" }]);
   }
+  // The LOS keeps a document valid when the name is edited afterwards
+  if (!sameName(read.fullName, opportunity.full_name)) {
+    return stop("identity_not_checked", [{ code: "identity_not_checked", detail: "the name changed since the document was checked" }]);
+  }
 
   // A note for Credit, from the LOS
   const events = (await los.get(`/opportunities/${id}/events`)).data.events;
@@ -84,9 +98,11 @@ async function readAndCheck(state, { los }) {
 // The client (external ID: the CURP), its identity document (the CURP image the
 // identity check found valid), the loan application (external ID: the
 // opportunity's) and a note for Credit, in that order. A rerun reuses what
-// exists, so a run that stopped half way can be asked again; anything that
-// does not match (a closed client, a loan that differs, a mobile number another
-// client has) goes to a person (needs_review) and nothing more is created.
+// exists, so a run that stopped half way can be asked again. What exists is
+// checked before anything is written: anything that does not match (a closed
+// client, a client with another name, a loan that differs or is another
+// client's, a mobile number another client has) goes to a person
+// (needs_review), and nothing is created or changed in Fineract.
 // Never approves: agent-registration may not (fineract-rbac.json).
 async function registerInFineract(state, { los, fineract }) {
   if (state.result) return state;
@@ -161,17 +177,43 @@ async function registerInFineract(state, { los, fineract }) {
   }
   if (reasons.length) return stop("invalid", reasons);
 
-  // The client, by CURP: a returning applicant's is reused
+  // The client, by CURP: a returning applicant's is reused while it is active
+  // (or pending, activated below) and has the opportunity's name. A name that
+  // differs goes to a person, who compares the two; the detail names the
+  // client by account only, as the names stay in Fineract and the LOS.
   const clientPath = `/clients/external-id/${encodeURIComponent(opportunity.national_id)}`;
   const client = await find(clientPath);
-  let clientId;
+  const clientStatus = client && (client.status || {}).code;
   if (client) {
-    const status = (client.status || {}).code;
-    if (status === "clientStatusType.pending") {
-      await fineract.post(`/clients/${client.id}?command=activate`, { activationDate: today, ...dates }, opts);
-    } else if (status !== "clientStatusType.active") {
+    if (clientStatus !== "clientStatusType.pending" && clientStatus !== "clientStatusType.active") {
       return stop("needs_review", [{ code: "client_not_active",
         detail: `client ${client.accountNo} with this CURP is ${String((client.status || {}).value).toLowerCase()}` }]);
+    }
+    const clientName = client.displayName || [client.firstname, client.middlename, client.lastname].filter(Boolean).join(" ");
+    if (!sameName(clientName, opportunity.full_name)) {
+      return stop("needs_review", [{ code: "client_name_mismatch",
+        detail: `client ${client.accountNo} with this CURP has another name in Fineract` }]);
+    }
+  }
+
+  // The loan application, by the opportunity's external ID: reused only
+  // while it still is this opportunity's application, of the client found by
+  // CURP (with no client found, it is another client's)
+  const loan = await find(`/loans/external-id/${encodeURIComponent(opportunity.external_id)}`);
+  if (loan) {
+    const loanStatus = loan.status || {};
+    const open = loanStatus.pendingApproval || loanStatus.waitingForDisbursal || loanStatus.active;
+    if (!client || loan.clientId !== client.id || Number(loan.principal) !== amount || loan.numberOfRepayments !== term || !open) {
+      return stop("needs_review", [{ code: "loan_conflict",
+        detail: `loan ${loan.accountNo} with this external ID is ${String(loanStatus.value).toLowerCase()}, principal ${loan.principal}, ${loan.numberOfRepayments} repayments, client ${loan.clientId}` }]);
+    }
+  }
+
+  // Everything checked: the client, activated or created
+  let clientId;
+  if (client) {
+    if (clientStatus === "clientStatusType.pending") {
+      await fineract.post(`/clients/${client.id}?command=activate`, { activationDate: today, ...dates }, opts);
     }
     clientId = client.id;
   } else {
@@ -223,17 +265,9 @@ async function registerInFineract(state, { los, fineract }) {
       { headers: { ...opts.headers, "Content-Type": `multipart/form-data; boundary=${boundary}` } });
   }
 
-  // The loan application, by the opportunity's external ID: reused only
-  // while it still is this opportunity's application
-  const loan = await find(`/loans/external-id/${encodeURIComponent(opportunity.external_id)}`);
+  // The loan application: the one checked above, or a new one
   let loanId;
   if (loan) {
-    const loanStatus = loan.status || {};
-    const open = loanStatus.pendingApproval || loanStatus.waitingForDisbursal || loanStatus.active;
-    if (loan.clientId !== clientId || Number(loan.principal) !== amount || loan.numberOfRepayments !== term || !open) {
-      return stop("needs_review", [{ code: "loan_conflict",
-        detail: `loan ${loan.accountNo} with this external ID is ${String(loanStatus.value).toLowerCase()}, principal ${loan.principal}, ${loan.numberOfRepayments} repayments, client ${loan.clientId}` }]);
-    }
     loanId = loan.id;
   } else {
     loanId = (await fineract.post("/loans", {
