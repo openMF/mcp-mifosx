@@ -1,6 +1,6 @@
 # Mifos X MCP Server — Go Implementation
 
-The **Mifos MCP Server (Go)** is a high-performance integration and automation tier for the **Apache Fineract** banking suite. It exposes **102 typed tools** via the [Model Context Protocol (MCP)](https://modelcontextprotocol.io), enabling AI agents and automated workflows to interact directly with Fineract's core modules.
+The **Mifos MCP Server (Go)** is a high-performance integration and automation tier for the **Apache Fineract** banking suite. It exposes **108 tools in local/stdio mode** via the [Model Context Protocol (MCP)](https://modelcontextprotocol.io), enabling AI agents and automated workflows to interact directly with Fineract's core modules.
 
 This implementation focuses on low-latency execution, native cloud observability, and high-concurrency bulk operations using Go's runtime.
 
@@ -17,7 +17,7 @@ Unlike standard scripting-based agents, this is a dedicated **MCP Protocol Serve
                        │ REST API (Hardened)
 ┌──────────────────────▼──────────────────────┐
 │         mcp-go-mifosx  (This Repo)           │
-│    High-Perf MCP Server — 102 Typed Tools    │
+│    High-Perf MCP Server — 108 Local Tools    │
 │    (Go Routines + MCP SDK + SSE Transport)   │
 └──────────────────────┬──────────────────────┘
                        │ MCP Protocol (stdio/SSE)
@@ -72,9 +72,9 @@ The server exposes structured metrics via a native **Prometheus** `/metrics` end
 
 ---
 
-## Available Tools (102)
+## Available Tools (108 in local/stdio mode)
 
-All tools are registered in the `tools/` package and are discoverable by any MCP client.
+The local/stdio catalog is registered in the `tools/` package. The HTTP/SSE server uses the caller-scoped catalog described above.
 
 ### 👤 Clients (10 tools)
 
@@ -138,7 +138,7 @@ All tools are registered in the `tools/` package and are discoverable by any MCP
 | `run_report` | Run a Fineract report by name with parameters (R_officeId, R_startDate, etc.) |
 | `search_report_by_name` | Search for a report by name — Go-native server-side filter |
 
-### 💳 Loans (13 tools)
+### 💳 Loans (14 tools)
 
 | Tool | Description |
 |---|---|
@@ -150,7 +150,8 @@ All tools are registered in the `tools/` package and are discoverable by any MCP
 | `get_overdue_loans` | Get overdue loans for a client |
 | `create_loan` | Create a new individual loan application |
 | `create_group_loan` | Create a group loan application |
-| `approve_and_disburse_loan` | Approve a pending loan |
+| `approve_loan` | Approve a pending loan. Use `bulk_disburse_loans` separately to disburse an approved loan. |
+| `approve_and_disburse_loan` | Deprecated alias for `approve_loan`. Approval only. |
 | `reject_loan_application` | Reject a pending loan application |
 | `make_loan_repayment` | Make a repayment on an active loan |
 | `apply_late_fee` | Apply a penalty charge to a loan |
@@ -206,7 +207,7 @@ All tools are registered in the `tools/` package and are discoverable by any MCP
 | `get_journal_entries` | Get journal entries |
 | `create_journal_entry` | Create a manual debit/credit GL journal entry |
 
-### ⚡ Bulk Parallel Operations (16 tools)
+### ⚡ Bulk Parallel Operations (17 tools)
 
 Go-native concurrent routines that execute batch operations in parallel using goroutines.
 
@@ -221,7 +222,8 @@ Go-native concurrent routines that execute batch operations in parallel using go
 | `bulk_apply_fees` | Apply fees to multiple loans simultaneously |
 | `bulk_close_accounts` | Close multiple savings accounts concurrently |
 | `bulk_create_savings_accounts` | Create multiple savings accounts concurrently |
-| `bulk_approve_and_activate_savings` | Approve and activate multiple savings concurrently |
+| `bulk_approve_savings` | Approve pending savings applications concurrently. Use `activate_savings` separately for each approved account. |
+| `bulk_approve_and_activate_savings` | Deprecated alias for `bulk_approve_savings`. Approval only. |
 | `bulk_deposit_savings` | Deposit into multiple savings accounts concurrently |
 | `bulk_get_client_profiles` | Fetch full profiles for multiple clients in parallel — Go-native |
 | `bulk_get_loan_summaries` | Fetch status for multiple loans in parallel — Go-native |

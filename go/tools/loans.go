@@ -5,6 +5,23 @@
 package tools
 
 func GetLoanToolDefs() []BaseToolDef {
+	approve := BaseToolDef{
+		Name:           "approve_loan",
+		Description:    "Approve a pending loan only. Use bulk_disburse_loans separately to disburse an approved loan.",
+		SuccessMessage: "Fineract accepted the loan approval request. Disbursement is separate.",
+		Method:         "POST",
+		EndpointURL:    "loans/%v?command=approve",
+		Params: []ToolParam{
+			{Name: "loanId", Type: "number", Required: true, IsPathVar: true},
+			{Name: "approvedOnDate", Type: "string", Required: true, IsBodyVar: true},
+			{Name: "dateFormat", Type: "string", Required: true, IsBodyVar: true},
+			{Name: "locale", Type: "string", Required: true, IsBodyVar: true},
+		},
+	}
+	legacyApprove := approve
+	legacyApprove.Name = "approve_and_disburse_loan"
+	legacyApprove.Description = "Deprecated alias for approve_loan. " + approve.Description
+
 	return []BaseToolDef{
 		{
 			Name: "list_loan_products", Description: "List Active Loan Products",
@@ -71,15 +88,8 @@ func GetLoanToolDefs() []BaseToolDef {
 				{Name: "locale", Type: "string", Required: true, IsBodyVar: true},
 			},
 		},
-		{
-			Name: "approve_and_disburse_loan", Description: "Approve a loan",
-			Method: "POST", EndpointURL: "loans/%v?command=approve", Params: []ToolParam{
-				{Name: "loanId", Type: "number", Required: true, IsPathVar: true},
-				{Name: "approvedOnDate", Type: "string", Required: true, IsBodyVar: true},
-				{Name: "dateFormat", Type: "string", Required: true, IsBodyVar: true},
-				{Name: "locale", Type: "string", Required: true, IsBodyVar: true},
-			},
-		},
+		approve,
+		legacyApprove,
 		{
 			Name: "reject_loan_application", Description: "Reject a loan",
 			Method: "POST", EndpointURL: "loans/%v?command=reject", Params: []ToolParam{
