@@ -100,10 +100,13 @@ class ChargeAndSavingsValidationTest {
             ObjectNode noDateTemplate = MAPPER.createObjectNode();
             noDateTemplate.putArray("paymentTypeOptions").addObject().put("id", 4).put("name", "Cash");
             MifosXServer fallbackServer = serverWithClient(noDateTemplate, captured);
+            DateTimeFormatter enFmt = DateTimeFormatter.ofPattern("dd MMMM yyyy", Locale.ENGLISH);
+            String before = LocalDate.now().format(enFmt);
             fallbackServer.newSavingsTransaction(8, "deposit", null, "Cash", 25.0, null);
+            String after = LocalDate.now().format(enFmt);
             JsonNode fallbackBody = MAPPER.readTree(captured.get());
-            String expectedTodayEn = LocalDate.now().format(DateTimeFormatter.ofPattern("dd MMMM yyyy", Locale.ENGLISH));
-            assertEquals(expectedTodayEn, fallbackBody.get("transactionDate").asText());
+            String actualDate = fallbackBody.get("transactionDate").asText();
+            assertTrue(actualDate.equals(before) || actualDate.equals(after));
         } finally {
             Locale.setDefault(previous);
         }
