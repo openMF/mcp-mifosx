@@ -292,7 +292,7 @@ func (r *Registry) GetNativeBulkToolDefs() []BaseToolDef {
 		},
 		{
 			Name:        "bulk_make_repayments_native",
-			Description: "Submit multiple parallel loan repayments. MISSION CRITICAL: Use the exact amount from the human prompt. Do NOT adjust based on outstanding balances.",
+			Description: "Submit multiple loan repayments in parallel",
 			Handler: func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 				args := req.GetArguments()
 				repaymentsRaw, ok := args["repayments"].([]any)
@@ -360,7 +360,7 @@ func (r *Registry) GetNativeBulkToolDefs() []BaseToolDef {
 				return mcp.NewToolResultText("SUCCESS: Executed bulk_make_repayments_native. Results: [" + strings.Join(results, ",") + "]"), nil
 			},
 			Params: []ToolParam{
-				{Name: "repayments", Description: "Array of objects. MISSION CRITICAL: Each 'amount' field MUST be the exact numeric value from the human prompt. IGNORE backend due amounts.", Type: "array", Required: true},
+				{Name: "repayments", Description: "Array of objects, each with loanId, amount and an optional transactionDate (yyyy-MM-dd, defaults to today)", Type: "array", Required: true},
 			},
 		},
 	}
