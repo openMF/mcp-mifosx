@@ -12,6 +12,8 @@ import org.mifos.community.copilot.core.approval.ApprovalStore;
 import org.mifos.community.copilot.core.audit.FileActionAudit;
 import org.springframework.beans.factory.annotation.Value;
 import org.mifos.community.copilot.core.convo.ConversationStore;
+import org.mifos.community.copilot.core.convo.FineractTurnLog;
+import org.mifos.community.copilot.core.convo.TurnLog;
 import org.mifos.community.copilot.core.llm.LlmClient;
 import org.mifos.community.copilot.core.llm.OpenAiCompatibleLlmClient;
 import org.mifos.community.copilot.core.llm.ScriptedLlmClient;
@@ -50,7 +52,7 @@ public class CoreWiring {
     @Bean
     LlmClient llmClient(GatewayProperties properties) {
         GatewayProperties.Llm llm = properties.llm();
-        if ("mock".equalsIgnoreCase(llm.provider()) || llm.provider() == null || llm.provider().isBlank()) {
+        if (isMock(llm)) {
             log.warn("LLM provider = mock (no API key configured). Tools still execute for real; "
                     + "set COPILOT_LLM_PROVIDER=groq|openai|ollama for a real model.");
             return new ScriptedLlmClient();
@@ -105,10 +107,24 @@ public class CoreWiring {
         return new ConversationStore();
     }
 
+    private static boolean isMock(GatewayProperties.Llm llm) {
+        return llm.provider() == null || llm.provider().isBlank() || "mock".equalsIgnoreCase(llm.provider());
+    }
+
+    @Bean
+    TurnLog turnLog(GatewayProperties properties) {
+        GatewayProperties.Llm llm = properties.llm();
+        log.info("Copilot turns are filed in the Fineract datatable {}", properties.history().datatable());
+        // The scripted stand-in is not the configured model, so the record must not claim it was.
+        return new FineractTurnLog(properties.fineract().baseUrl(), properties.fineract().apiPath(),
+                properties.history().datatable(), isMock(llm) ? null : llm.model(),
+                isMock(llm) ? "mock" : llm.provider());
+    }
+
     @Bean
     AgentLoop agentLoop(LlmClient llm, ToolManifest manifest, ToolExecutor executor, ApprovalStore approvals,
-            ConversationStore conversations) {
-        return new AgentLoop(llm, manifest, executor, approvals, conversations);
+            ConversationStore conversations, TurnLog turnLog) {
+        return new AgentLoop(llm, manifest, executor, approvals, conversations, turnLog);
     }
 
     /** Same-philosophy-as-Fineract CORS: explicit origin allow-list, credentialed headers allowed. */

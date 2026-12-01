@@ -111,6 +111,7 @@ Point the web-app at it: `copilotMcpBaseUrl: 'http://localhost:8090'`.
 | `COPILOT_ALLOWED_ORIGINS` | `http://localhost:4200` | CORS allow-list (comma-separated) |
 | `COPILOT_DATA_RESIDENCY` | `cloud` | Operator's explicit acknowledgement of where tool results flow |
 | `COPILOT_APPROVAL_TTL_SECONDS` | `300` | How long a pending confirmation card stays approvable before it expires |
+| `COPILOT_HISTORY_DATATABLE` | `copilot_conversation` | The Fineract datatable each finished turn is filed in. See [Where conversations are kept](#where-conversations-are-kept) |
 
 #### Pointing at a Fineract behind an API manager
 
@@ -138,6 +139,80 @@ fail while `/health` is happy, check this pair first.
 Whatever the web-app is configured against has to match `FINERACT_BASE_URL`. The web-app sends
 its own backend origin on every turn and the gateway refuses to run when the two differ, so a
 Copilot can never write to a different bank than the one on the officer's screen.
+
+### Where conversations are kept
+
+Every finished turn is written to a Fineract datatable, with the officer's own credential, as one
+row: the question, the model's reasoning, the answer the officer was shown, the model and
+provider, and the client on screen. A decision on a confirmation card is filed the same way, as
+`Confirmed: …` or `Declined: …` followed by the receipt.
+
+Because a datatable entry goes through Fineract's command pipeline, Fineract itself records the
+officer who made it, when, and the whole row, in the same audit as every other write. That entry
+appears under the datatable's name in the web app's Audit Trails, and the audit has no delete.
+The gateway is never told who the officer is: the user id and office come from Fineract's own
+answer to the officer's credential. The audit's maker is the authoritative record of who asked;
+the `user_id` column is what lets the web app find an officer's own conversations again.
+
+Turns are filed on a background thread in the order they finished, so the officer's answer is
+not held up by Fineract, and a card is always filed before the decision on it. A turn is filed
+however it ended, including one cut short by an error. A decision is filed with its outcome even
+if the officer pressed Stop straight after confirming, because the write goes ahead regardless.
+
+Register the datatable once per tenant, as an administrator:
+
+```http
+POST /fineract-provider/api/v1/datatables
+{
+  "datatableName": "copilot_conversation",
+  "apptableName": "m_office",
+  "multiRow": true,
+  "columns": [
+    { "name": "conversation_id", "type": "String", "length": 100, "mandatory": true, "indexed": true },
+    { "name": "user_id",         "type": "Number", "mandatory": true, "indexed": true },
+    { "name": "prompt",          "type": "Text",   "mandatory": true },
+    { "name": "reasoning",       "type": "Text",   "mandatory": false },
+    { "name": "response",        "type": "Text",   "mandatory": false },
+    { "name": "model",           "type": "String", "length": 150, "mandatory": false },
+    { "name": "provider",        "type": "String", "length": 100, "mandatory": false },
+    { "name": "client_id",       "type": "Number", "mandatory": false }
+  ]
+}
+```
+
+Then grant, through ordinary Fineract roles:
+
+| Who | Permission | Why |
+|---|---|---|
+| Officers who use the Copilot | `CREATE_copilot_conversation` | Their turns are filed under their own login |
+| Officers who use the Copilot | `READ_copilot_conversation` | The web app reads their history back after they sign in again |
+| Supervisors | `READ_AUDIT` | They review every officer's conversations in Audit Trails |
+| Nobody | `UPDATE_copilot_conversation`, `DELETE_copilot_conversation` | A record of what was asked should not change after the fact |
+
+Rows hang off the officer's office (`m_office`) because every Fineract user has one, so a question
+that is not about any client still has somewhere to go.
+
+Two things these grants mean, which follow from how Fineract datatables work:
+
+- **`READ_copilot_conversation` reads every officer's conversations in the tenant.** Fineract's
+  datatable query checks only that permission, not the office, so anyone holding it can read all
+  rows through the API, not just their own. The web app asks only for the signed-in officer's
+  rows, but that is the web app's choice, not a boundary. Grant it as you would `READ_AUDIT`.
+- **`CREATE_copilot_conversation` lets a user write a row directly**, with any `user_id`, and it
+  would then appear in that officer's Recent Chats. Fineract's audit still names the real author
+  as the maker, so a reviewer can always tell who wrote a row.
+
+What to expect:
+
+- **Until the datatable exists, or for an officer without the grant**, the officer still gets
+  their answer and the gateway logs `Copilot turn was not filed in Fineract` with the correlation
+  id and Fineract's status. It never logs what the turn said.
+- **Very long turns are shortened to fit.** Fineract keeps each audit entry in a `TEXT` column,
+  which holds 65,535 bytes on MySQL and MariaDB and refuses anything longer. The reasoning is
+  shortened first, then the answer, each ending in `[shortened to fit the audit record]`.
+- **Only Basic credentials are filed for now.** The officer is identified through Fineract's
+  sign-in, which needs the username and password from a Basic header. A turn made with a Bearer
+  token is not filed, and is logged with the reason `the officer could not be identified`.
 
 ### Endpoints (wire contract v1)
 

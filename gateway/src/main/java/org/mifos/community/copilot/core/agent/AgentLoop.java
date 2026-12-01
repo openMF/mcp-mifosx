@@ -13,6 +13,7 @@ import org.mifos.community.copilot.core.auth.CallContext;
 import org.mifos.community.copilot.core.contract.ErrorCode;
 import org.mifos.community.copilot.core.contract.StreamEvent;
 import org.mifos.community.copilot.core.convo.ConversationStore;
+import org.mifos.community.copilot.core.convo.TurnLog;
 import org.mifos.community.copilot.core.llm.LlmClient;
 import org.mifos.community.copilot.core.llm.LlmException;
 import org.mifos.community.copilot.core.llm.LlmResult;
@@ -53,14 +54,16 @@ public final class AgentLoop {
     private final ToolExecutor executor;
     private final ApprovalStore approvals;
     private final ConversationStore conversations;
+    private final TurnLog turnLog;
 
     public AgentLoop(LlmClient llm, ToolManifest manifest, ToolExecutor executor, ApprovalStore approvals,
-            ConversationStore conversations) {
+            ConversationStore conversations, TurnLog turnLog) {
         this.llm = llm;
         this.manifest = manifest;
         this.executor = executor;
         this.approvals = approvals;
         this.conversations = conversations;
+        this.turnLog = turnLog;
     }
 
     /** Run one chat turn. Emits contract events into {@code sink} until done/paused/error. */
@@ -70,7 +73,12 @@ public final class AgentLoop {
         String conversationId = conversations.resolve(fingerprint, requestedConversationId);
         settleAbandonedCalls(conversationId, context, fingerprint);
         conversations.append(fingerprint, conversationId, Map.of("role", "user", "content", userMessage));
-        drive(conversationId, screenContext, context, sink);
+        Transcript transcript = new Transcript(sink, false);
+        try {
+            drive(conversationId, screenContext, context, transcript);
+        } finally {
+            file(context, conversationId, userMessage, transcript, clientIdOf(screenContext));
+        }
     }
 
     /**
@@ -151,6 +159,21 @@ public final class AgentLoop {
             return;
         }
         PendingApproval approval = taken.get();
+        // Kept past Stop: the write runs once confirmed whether or not anyone is still watching,
+        // and a record that says "Confirmed" must also say what came of it.
+        Transcript transcript = new Transcript(sink, true);
+        try {
+            decide(approval, approved, screenContext, context, transcript);
+        } finally {
+            // The decision is what the officer put in, so it stands where a typed question would.
+            file(context, approval.conversationId(),
+                    (approved ? "Confirmed: " : "Declined: ") + approval.humanSummary(), transcript, null);
+        }
+    }
+
+    /** Carry out (or drop) the action on a card the officer has just decided. */
+    private void decide(PendingApproval approval, boolean approved, Map<String, Object> screenContext,
+            CallContext context, EventSink sink) {
         String fingerprint = context.fingerprint();
         String conversationId = approval.conversationId();
         LlmToolCall call = approval.toolCall();
@@ -764,6 +787,118 @@ public final class AgentLoop {
             return new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(value == null ? "" : value);
         } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
             return "\"tool failed\"";
+        }
+    }
+
+    /**
+     * File a turn. Never lets a failure reach the officer, who already has the answer.
+     *
+     * <p>Runs however the turn ended: finished, stopped, or cut short by an exception. A question
+     * that was asked, and anything that was carried out because of it, is on the record either way.
+     */
+    private void file(CallContext context, String conversationId, String prompt, Transcript transcript,
+            Long clientId) {
+        try {
+            turnLog.record(context, new TurnLog.Turn(conversationId, prompt, transcript.reasoning(),
+                    transcript.response(), clientId));
+        } catch (RuntimeException e) {
+            System.getLogger(AgentLoop.class.getName()).log(System.Logger.Level.WARNING,
+                    "Copilot turn was not filed [correlation={0}, reason={1}]", context.correlationId(),
+                    e.getClass().getSimpleName());
+        }
+    }
+
+    /**
+     * The client on the officer's screen, if the web app named one.
+     *
+     * <p>The value comes from the browser, and Fineract refuses a whole row over a client id it
+     * cannot store. Anything but a whole number the datatable's integer column holds is therefore
+     * filed as no client, so a crafted value cannot keep a turn off the record.
+     */
+    private static Long clientIdOf(Map<String, Object> screenContext) {
+        Object value = screenContext == null ? null : screenContext.get("clientId");
+        if ((value instanceof Integer || value instanceof Long) && ((Number) value).longValue() > 0
+                && ((Number) value).longValue() <= Integer.MAX_VALUE) {
+            return ((Number) value).longValue();
+        }
+        return null;
+    }
+
+    /**
+     * Passes every event through and keeps what the officer was shown, so the turn can be filed.
+     *
+     * <p>Built from the events rather than from the model's result, because the events are what
+     * reached the screen: the receipt after a write, a card awaiting confirmation and an error
+     * are all part of the answer an officer read, and none of them come from the model.
+     */
+    private static final class Transcript implements EventSink {
+
+        private final EventSink sink;
+        private final boolean keptAfterStop;
+        private final StringBuilder reasoning = new StringBuilder();
+        private final StringBuilder response = new StringBuilder();
+
+        /**
+         * @param keptAfterStop whether events after Stop still go on the record. They do not reach
+         *                      the screen, so a question's record ends at Stop; a decision's must
+         *                      not, because the write it confirmed goes ahead regardless.
+         */
+        private Transcript(EventSink sink, boolean keptAfterStop) {
+            this.sink = sink;
+            this.keptAfterStop = keptAfterStop;
+        }
+
+        @Override
+        public void emit(StreamEvent event) {
+            boolean shown = !sink.isCancelled();
+            sink.emit(event);
+            if (!shown && !keptAfterStop) {
+                return;
+            }
+            Map<String, Object> data = event.data();
+            switch (event.name()) {
+                case "token" -> response.append(text(data.get("delta")));
+                case "thinking" -> {
+                    if ("delta".equals(data.get("phase"))) {
+                        reasoning.append(text(data.get("delta")));
+                    } else if ("end".equals(data.get("phase"))) {
+                        paragraph(reasoning, "");
+                    }
+                }
+                case "action_card" -> {
+                    if (data.get("human_summary") != null) {
+                        paragraph(response, "Awaiting confirmation: " + text(data.get("human_summary")));
+                    }
+                }
+                case "error" -> paragraph(response, text(data.get("message")));
+                default -> {
+                    // Steps, suggestions and done carry nothing a reader of the record needs.
+                }
+            }
+        }
+
+        @Override
+        public boolean isCancelled() {
+            return sink.isCancelled();
+        }
+
+        String reasoning() {
+            return reasoning.toString().strip();
+        }
+
+        String response() {
+            return response.toString().strip();
+        }
+
+        private static void paragraph(StringBuilder into, String text) {
+            if (into.length() > 0 && !into.toString().endsWith("\n\n")) {
+                into.append("\n\n");
+            }
+            into.append(text);
+        }
+
+        private static String text(Object value) {
+            return value == null ? "" : String.valueOf(value);
         }
     }
 

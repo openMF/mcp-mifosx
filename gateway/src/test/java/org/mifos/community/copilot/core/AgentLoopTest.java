@@ -19,6 +19,7 @@ import org.mifos.community.copilot.core.approval.PendingApproval;
 import org.mifos.community.copilot.core.auth.CallContext;
 import org.mifos.community.copilot.core.contract.StreamEvent;
 import org.mifos.community.copilot.core.convo.ConversationStore;
+import org.mifos.community.copilot.core.convo.TurnLog;
 import org.mifos.community.copilot.core.llm.LlmClient;
 import org.mifos.community.copilot.core.llm.LlmException;
 import org.mifos.community.copilot.core.llm.LlmResult;
@@ -100,7 +101,206 @@ class AgentLoopTest {
     }
 
     private AgentLoop loop() {
-        return new AgentLoop(llm, manifest, executor, approvals, conversations);
+        return new AgentLoop(llm, manifest, executor, approvals, conversations, (context, turn) -> { });
+    }
+
+    private final List<TurnLog.Turn> filed = new ArrayList<>();
+
+    private AgentLoop filingLoop() {
+        return new AgentLoop(llm, manifest, executor, approvals, conversations, (context, turn) -> filed.add(turn));
+    }
+
+    @Test
+    void aFinishedTurnIsFiledWithWhatTheOfficerAskedAndWasShown() {
+        llm.thinks("Look the record up first.");
+        llm.enqueue(new LlmResult("", List.of(new LlmToolCall("c1", "read_tool", Map.of("id", 7)))));
+        llm.enqueue(new LlmResult("Here is your data.", List.of()));
+
+        filingLoop().runTurn(null, "show 7", Map.of("clientId", 9), officer, sink);
+
+        assertThat(filed).hasSize(1);
+        TurnLog.Turn turn = filed.get(0);
+        assertThat(turn.prompt()).isEqualTo("show 7");
+        // Two rounds of notes, the tool call's and the answer's, each its own paragraph.
+        assertThat(turn.reasoning()).isEqualTo("Look the record up first.\n\nLook the record up first.");
+        assertThat(turn.response()).isEqualTo("Here is your data.");
+        assertThat(turn.clientId()).isEqualTo(9L);
+        assertThat(turn.conversationId()).isEqualTo(sink.only("done").data().get("conversation_id"));
+    }
+
+    @Test
+    void aTurnThatStopsAtACardIsFiledWithTheActionItIsWaitingOn() {
+        llm.enqueue(new LlmResult("", List.of(new LlmToolCall("c1", "write_tool", Map.of("loanId", 42)))));
+
+        filingLoop().runTurn(null, "approve loan 42", Map.of(), officer, sink);
+
+        assertThat(filed).singleElement().satisfies((turn) -> assertThat(turn.response())
+                .isEqualTo("Awaiting confirmation: Approve Weekly Loan for Aisha Bello"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = { true, false })
+    void aDecisionOnACardIsFiledAsWhatTheOfficerDidInTheSameConversation(boolean approved) {
+        llm.enqueue(new LlmResult("", List.of(new LlmToolCall("c1", "write_tool", Map.of("loanId", 42)))));
+        AgentLoop loop = filingLoop();
+        loop.runTurn(null, "approve loan 42", Map.of(), officer, sink);
+        String cardId = String.valueOf(sink.byName("action_card").data().get("card_id"));
+        llm.enqueue(new LlmResult("All done.", List.of()));
+
+        loop.resume(cardId, approved, Map.of(), officer, new RecordingSink());
+
+        assertThat(filed).hasSize(2);
+        TurnLog.Turn decision = filed.get(1);
+        assertThat(decision.prompt())
+                .isEqualTo((approved ? "Confirmed: " : "Declined: ") + "Approve Weekly Loan for Aisha Bello");
+        assertThat(decision.conversationId()).isEqualTo(filed.get(0).conversationId());
+        assertThat(decision.response()).endsWith("All done.");
+        if (approved) {
+            assertThat(decision.response()).startsWith("✔ Executed: Approve Weekly Loan for Aisha Bello");
+        }
+    }
+
+    @Test
+    void aStoppedTurnIsFiledWithOnlyWhatReachedTheScreen() {
+        LlmClient talksOn = (messages, tools, onToken, onReasoning, cancelled) -> {
+            onToken.accept("Seen. ");
+            onToken.accept("Never seen.");
+            return new LlmResult("Seen. Never seen.", List.of());
+        };
+        // The officer presses Stop as the first token lands.
+        EventSink stopsAfterTheFirstToken = new EventSink() {
+            private boolean stopped;
+
+            @Override
+            public void emit(StreamEvent event) {
+                stopped = stopped || "token".equals(event.name());
+            }
+
+            @Override
+            public boolean isCancelled() {
+                return stopped;
+            }
+        };
+
+        new AgentLoop(talksOn, manifest, executor, approvals, conversations, (context, turn) -> filed.add(turn))
+                .runTurn(null, "tell me", Map.of(), officer, stopsAfterTheFirstToken);
+
+        assertThat(filed).singleElement().satisfies((turn) -> {
+            assertThat(turn.prompt()).isEqualTo("tell me");
+            assertThat(turn.response()).isEqualTo("Seen.");
+        });
+    }
+
+    /** A turn the model can steer into an exception must not be a way to stay off the record. */
+    @Test
+    void aTurnCutShortByAnExceptionIsStillFiled() {
+        executor.enrichFailure = new IllegalStateException("lookup blew up");
+        llm.enqueue(new LlmResult("", List.of(new LlmToolCall("c1", "write_tool", Map.of("loanId", 42)))));
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                () -> filingLoop().runTurn(null, "approve loan 42", Map.of(), officer, sink))
+                .isInstanceOf(IllegalStateException.class);
+
+        assertThat(filed).singleElement().satisfies((turn) -> assertThat(turn.prompt()).isEqualTo("approve loan 42"));
+    }
+
+    @Test
+    void aConfirmedWriteIsFiledEvenWhenWhatFollowsItThrows() {
+        llm.enqueue(new LlmResult("", List.of(new LlmToolCall("c1", "write_tool", Map.of("loanId", 42)))));
+        AgentLoop loop = filingLoop();
+        loop.runTurn(null, "approve loan 42", Map.of(), officer, sink);
+        String cardId = String.valueOf(sink.byName("action_card").data().get("card_id"));
+        // After the write, the model asks for another write whose card cannot be built.
+        llm.enqueue(new LlmResult("", List.of(new LlmToolCall("c2", "write_tool", Map.of("loanId", 43)))));
+        executor.enrichFailure = new IllegalStateException("lookup blew up");
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                () -> loop.resume(cardId, true, Map.of(), officer, new RecordingSink()))
+                .isInstanceOf(IllegalStateException.class);
+
+        assertThat(executor.executed).containsExactly("write_tool");
+        assertThat(filed).hasSize(2);
+        assertThat(filed.get(1).prompt()).startsWith("Confirmed: ");
+        assertThat(filed.get(1).response()).startsWith("✔ Executed: Approve Weekly Loan for Aisha Bello");
+    }
+
+    /** The write runs once confirmed, so Stop must not leave a "Confirmed" with no outcome. */
+    @Test
+    void aDecisionStoppedRightAfterConfirmStillRecordsWhatCameOfIt() {
+        llm.enqueue(new LlmResult("", List.of(new LlmToolCall("c1", "write_tool", Map.of("loanId", 42)))));
+        AgentLoop loop = filingLoop();
+        loop.runTurn(null, "approve loan 42", Map.of(), officer, sink);
+        String cardId = String.valueOf(sink.byName("action_card").data().get("card_id"));
+        EventSink alreadyStopped = new EventSink() {
+            @Override
+            public void emit(StreamEvent event) {
+            }
+
+            @Override
+            public boolean isCancelled() {
+                return true;
+            }
+        };
+
+        loop.resume(cardId, true, Map.of(), officer, alreadyStopped);
+
+        assertThat(executor.executed).containsExactly("write_tool");
+        assertThat(filed.get(1).response()).isEqualTo("✔ Executed: Approve Weekly Loan for Aisha Bello");
+    }
+
+    @Test
+    void aCardThatIsNoLongerValidFilesNothing() {
+        filingLoop().resume("card-unknown", true, Map.of(), officer, sink);
+
+        assertThat(filed).isEmpty();
+    }
+
+    @Test
+    void anAnswerThatFailedIsFiledWithTheErrorTheOfficerSaw() {
+        llm.summaryFailure = new LlmException("Model unavailable", null);
+
+        filingLoop().runTurn(null, "show 7", Map.of(), officer, sink);
+
+        assertThat(filed).singleElement().satisfies((turn) -> assertThat(turn.response())
+                .isEqualTo(String.valueOf(sink.only("error").data().get("message"))));
+    }
+
+    @Test
+    void failingToFileATurnDoesNotCostTheOfficerTheirAnswer() {
+        llm.enqueue(new LlmResult("Here is your data.", List.of()));
+        AgentLoop loop = new AgentLoop(llm, manifest, executor, approvals, conversations, (context, turn) -> {
+            throw new IllegalStateException("Fineract is down");
+        });
+
+        loop.runTurn(null, "show 7", Map.of(), officer, sink);
+
+        assertThat(sink.names()).containsSubsequence("token", "done");
+    }
+
+    /** Values a crafted request could send, each of which Fineract would refuse the row over. */
+    static List<Object> clientIdsFineractCannotStore() {
+        return List.of("9", "1 OR 1=1", -3, 0, 9.7, 99_999_999_999L, (long) Integer.MAX_VALUE + 1,
+                new java.math.BigInteger("99999999999999999999"), true, List.of(9), Map.of("id", 9));
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.MethodSource("clientIdsFineractCannotStore")
+    void aClientIdFineractCouldNotStoreIsFiledAsNoClientRatherThanLosingTheTurn(Object clientId) {
+        llm.enqueue(new LlmResult("Hello.", List.of()));
+
+        filingLoop().runTurn(null, "hello", Map.of("clientId", clientId), officer, sink);
+
+        assertThat(filed).singleElement().satisfies((turn) -> assertThat(turn.clientId()).isNull());
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = { 1, Integer.MAX_VALUE })
+    void aClientIdInRangeIsFiled(long clientId) {
+        llm.enqueue(new LlmResult("Hello.", List.of()));
+
+        filingLoop().runTurn(null, "hello", Map.of("clientId", clientId), officer, sink);
+
+        assertThat(filed).singleElement().satisfies((turn) -> assertThat(turn.clientId()).isEqualTo(clientId));
     }
 
     @Test
@@ -534,8 +734,14 @@ class AgentLoopTest {
             return nextResult;
         }
 
+        /** Set to have building a card fail, as a lookup that blows up would. */
+        private RuntimeException enrichFailure;
+
         @Override
         public Map<String, String> enrich(ToolDefinition tool, Map<String, Object> args, CallContext context) {
+            if (enrichFailure != null) {
+                throw enrichFailure;
+            }
             return enrichment;
         }
 

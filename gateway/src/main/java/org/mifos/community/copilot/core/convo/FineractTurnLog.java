@@ -1,0 +1,284 @@
+/**
+ * Copyright since 2026 Mifos Initiative
+ *
+ * This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
+ * If a copy of the MPL was not distributed with this file, You can obtain one at
+ * http://mozilla.org/MPL/2.0/.
+ */
+package org.mifos.community.copilot.core.convo;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.mifos.community.copilot.core.auth.CallContext;
+import org.mifos.community.copilot.core.tools.FineractRestToolExecutor;
+
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.Base64;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
+
+/**
+ * Files each turn as a row of a Fineract datatable, written with the officer's own credential.
+ *
+ * <p>A datatable entry goes through Fineract's command pipeline like any other write, so
+ * Fineract itself records who wrote it, when, and the whole row, in the audit that the web app's
+ * Audit Trails page searches. The officer is never a value this class chooses: the user id and
+ * office come from Fineract's answer to the officer's own sign-in, never from the browser, and
+ * the maker on the audit entry is whoever the credential belongs to whatever the row says.
+ *
+ * <p>The datatable is set up once per tenant by an administrator; the gateway README has the
+ * definition. Until it exists every turn is refused by Fineract and a warning says so.
+ *
+ * <p>Turns are filed on one background thread, in the order they finished. The officer's stream
+ * closes as soon as the answer is complete, rather than waiting on Fineract, and a card is
+ * always filed before the decision taken on it.
+ */
+public final class FineractTurnLog implements TurnLog, AutoCloseable {
+
+    /**
+     * What Fineract keeps of a write, the whole row included, sits in a TEXT column. On MySQL and
+     * MariaDB that holds 65,535 bytes, and Fineract refuses a longer command outright, which would
+     * leave the turn off the record altogether. This leaves room for the rest of the audit row.
+     */
+    static final int MAX_ROW_BYTES = 60_000;
+
+    /** Appended where a field had to be shortened, so a reader knows the record is not whole. */
+    static final String SHORTENED = " [shortened to fit the audit record]";
+
+    /** The names Fineract accepts for a datatable, so a setting cannot reshape the request path. */
+    private static final Pattern DATATABLE_NAME = Pattern.compile("[a-z][a-z0-9_]{0,49}");
+
+    private static final Duration TIMEOUT = Duration.ofSeconds(15);
+
+    /**
+     * Turns waiting to be filed. Past this many the turn's own thread files it, which slows that
+     * officer down a little rather than dropping a record or holding an unbounded backlog.
+     */
+    private static final int QUEUE = 1_000;
+
+    private final HttpClient http;
+    private final ObjectMapper mapper = new ObjectMapper();
+    private final String apiRoot;
+    private final String datatable;
+    private final String model;
+    private final String provider;
+    private final Executor filer;
+
+    /** Who each credential belongs to, keyed by fingerprint. Only answers Fineract gave are kept. */
+    private final Map<String, Officer> officers = new ConcurrentHashMap<>();
+
+    private record Officer(long userId, long officeId) {}
+
+    /**
+     * @param fineractBaseUrl scheme and host of the Fineract the tools run against
+     * @param apiPath         where that Fineract publishes its API, as for the tool executor
+     * @param datatable       the registered datatable turns are filed in
+     * @param model           the model the gateway is configured with, or null when there is none
+     * @param provider        the provider that model runs on
+     */
+    public FineractTurnLog(String fineractBaseUrl, String apiPath, String datatable, String model, String provider) {
+        this(fineractBaseUrl, apiPath, datatable, model, provider, new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS,
+                new ArrayBlockingQueue<>(QUEUE), (task) -> {
+                    Thread thread = new Thread(task, "copilot-turn-filer");
+                    thread.setDaemon(true);
+                    return thread;
+                }, new ThreadPoolExecutor.CallerRunsPolicy()));
+    }
+
+    /** As above, filing on {@code filer}; tests pass one that runs each filing at once. */
+    FineractTurnLog(String fineractBaseUrl, String apiPath, String datatable, String model, String provider,
+            Executor filer) {
+        if (datatable == null || !DATATABLE_NAME.matcher(datatable).matches()) {
+            throw new IllegalArgumentException("Not a datatable name Fineract accepts: " + datatable);
+        }
+        this.apiRoot = fineractBaseUrl.replaceAll("/+$", "") + FineractRestToolExecutor.normalizeApiPath(apiPath);
+        this.datatable = datatable;
+        this.model = model;
+        this.provider = provider;
+        this.filer = filer;
+        this.http = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(20))
+                .followRedirects(HttpClient.Redirect.NORMAL)
+                .build();
+    }
+
+    @Override
+    public void record(CallContext context, Turn turn) {
+        if (context.hasCredential()) {
+            filer.execute(() -> file(context, turn));
+        }
+    }
+
+    /** Files what is still queued before the gateway stops, so a shutdown does not lose turns. */
+    @Override
+    public void close() throws InterruptedException {
+        if (filer instanceof ExecutorService service) {
+            service.shutdown();
+            if (!service.awaitTermination(30, TimeUnit.SECONDS)) {
+                System.getLogger(FineractTurnLog.class.getName()).log(System.Logger.Level.WARNING,
+                        "Copilot turns still queued at shutdown were not filed in Fineract");
+            }
+        }
+    }
+
+    private void file(CallContext context, Turn turn) {
+        try {
+            Optional<Officer> officer = officer(context);
+            if (officer.isEmpty()) {
+                warn(context, "the officer could not be identified");
+                return;
+            }
+            HttpResponse<String> response = http.send(request(context,
+                    "/datatables/" + datatable + "/" + officer.get().officeId())
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofByteArray(row(turn, officer.get().userId())))
+                    .build(), HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                warn(context, "Fineract answered " + response.statusCode());
+            }
+        } catch (IOException | RuntimeException e) {
+            warn(context, e.getClass().getSimpleName());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            warn(context, "interrupted");
+        }
+    }
+
+    /** The row as Fineract will store it, shortened if it would not fit the audit record. */
+    byte[] row(Turn turn, long userId) throws JsonProcessingException {
+        ObjectNode row = mapper.createObjectNode()
+                .put("conversation_id", turn.conversationId())
+                .put("user_id", userId)
+                .put("prompt", storable(turn.prompt()));
+        putIfPresent(row, "reasoning", storable(turn.reasoning()));
+        putIfPresent(row, "response", storable(turn.response()));
+        putIfPresent(row, "model", model);
+        putIfPresent(row, "provider", provider);
+        if (turn.clientId() != null) {
+            row.put("client_id", turn.clientId());
+        }
+        // Reasoning gives way first: it is the officer's answer that a reviewer needs whole.
+        for (String field : List.of("reasoning", "response")) {
+            if (mapper.writeValueAsBytes(row).length <= MAX_ROW_BYTES || !row.hasNonNull(field)) {
+                continue;
+            }
+            // How many bytes a character costs once written varies from one to twelve, so the
+            // longest start of the text that still fits is searched for rather than estimated.
+            String text = row.get(field).asText();
+            int fits = 0;
+            int tooLong = text.length();
+            while (tooLong - fits > 1) {
+                int keep = (fits + tooLong) >>> 1;
+                row.put(field, shortened(text, keep));
+                if (mapper.writeValueAsBytes(row).length <= MAX_ROW_BYTES) {
+                    fits = keep;
+                } else {
+                    tooLong = keep;
+                }
+            }
+            row.put(field, shortened(text, fits));
+        }
+        return mapper.writeValueAsBytes(row);
+    }
+
+    /** The first {@code keep} characters of {@code text}, marked as shortened. */
+    static String shortened(String text, int keep) {
+        if (keep > 0 && Character.isHighSurrogate(text.charAt(keep - 1))) {
+            keep--; // Never cut a character in half.
+        }
+        return keep <= 0 ? SHORTENED.strip() : text.substring(0, keep) + SHORTENED;
+    }
+
+    /**
+     * Text a database will take. PostgreSQL refuses a NUL character anywhere in a text value, and
+     * Fineract then refuses the whole row, so one typed into a question would keep it off the
+     * record. It is replaced rather than dropped, so the record still shows something was there.
+     */
+    private static String storable(String text) {
+        return text == null ? null : text.replace('\u0000', '\uFFFD');
+    }
+
+    private static void putIfPresent(ObjectNode row, String field, String value) {
+        if (value != null && !value.isBlank()) {
+            row.put(field, value);
+        }
+    }
+
+    /**
+     * Who the credential belongs to, as Fineract reports it.
+     *
+     * <p>Fineract answers a sign-in with the user's id and office and has no other way to say who
+     * a Basic credential is. The password is already in the header this gateway forwards on every
+     * call, so nothing new is being trusted or held, and it never leaves this method.
+     */
+    private Optional<Officer> officer(CallContext context) throws IOException, InterruptedException {
+        String key = context.fingerprint();
+        Officer known = officers.get(key);
+        if (known != null) {
+            return Optional.of(known);
+        }
+        String header = context.authorizationHeader();
+        if (!header.regionMatches(true, 0, "Basic ", 0, 6)) {
+            return Optional.empty();
+        }
+        String decoded;
+        try {
+            decoded = new String(Base64.getDecoder().decode(header.substring(6).trim()), StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            return Optional.empty();
+        }
+        int split = decoded.indexOf(':');
+        if (split < 0) {
+            return Optional.empty();
+        }
+        ObjectNode credentials = mapper.createObjectNode()
+                .put("username", decoded.substring(0, split))
+                .put("password", decoded.substring(split + 1));
+        HttpResponse<String> response = http.send(request(context, "/authentication")
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(credentials)))
+                .build(), HttpResponse.BodyHandlers.ofString());
+        if (response.statusCode() < 200 || response.statusCode() >= 300) {
+            return Optional.empty();
+        }
+        JsonNode body = mapper.readTree(response.body());
+        if (!body.path("userId").canConvertToLong() || !body.path("officeId").canConvertToLong()) {
+            return Optional.empty();
+        }
+        Officer officer = new Officer(body.get("userId").asLong(), body.get("officeId").asLong());
+        officers.put(key, officer);
+        return Optional.of(officer);
+    }
+
+    private HttpRequest.Builder request(CallContext context, String resourcePath) {
+        return HttpRequest.newBuilder(URI.create(apiRoot + resourcePath))
+                .timeout(TIMEOUT)
+                .header("Accept", "application/json")
+                .header("Authorization", context.authorizationHeader())
+                .header("Fineract-Platform-TenantId", context.tenantId())
+                .header("X-Correlation-Id", context.correlationId());
+    }
+
+    /** Says that a turn is missing from the record, and never what the turn said. */
+    private static void warn(CallContext context, String reason) {
+        System.getLogger(FineractTurnLog.class.getName()).log(System.Logger.Level.WARNING,
+                "Copilot turn was not filed in Fineract [correlation={0}, reason={1}]",
+                context.correlationId(), reason);
+    }
+}
