@@ -79,7 +79,7 @@ func GetSavingsToolDefs() []BaseToolDef {
 		},
 		{
 			Name: "calculate_and_post_interest", Description: "Post interest to savings",
-			Method: "POST", EndpointURL: "savingsaccounts/%v?command=calculateInterest", Params: []ToolParam{
+			Method: "POST", EndpointURL: "savingsaccounts/%v?command=postInterest", Params: []ToolParam{
 				{Name: "savingsId", Type: "number", Required: true, IsPathVar: true},
 			},
 		},
