@@ -68,3 +68,45 @@ def test_without_a_reason_when_the_template_fails() -> None:
         result = reschedule_loan.func(1, "12 December 2026", extra_terms=2)
     post.assert_not_called()
     assert "could not be loaded: boom" in result["error"]
+
+
+def test_without_a_modification_does_not_submit() -> None:
+    with patch.object(fineract_client, "execute_post") as post:
+        result = reschedule_loan.func(1, "12 December 2026", reschedule_reason_id=30)
+    post.assert_not_called()
+    assert "Provide at least one modification" in result["error"]
+    assert "adjusted_due_date" in result["error"]
+    assert "extra_terms" in result["error"]
+
+
+def test_without_a_modification_the_error_comes_before_the_reason_lookup() -> None:
+    # With neither a modification nor a reason, the call is fundamentally
+    # incomplete, so no template request is spent fetching reasons.
+    with patch.object(fineract_client, "execute_get") as get, patch.object(
+        fineract_client, "execute_post"
+    ) as post:
+        result = reschedule_loan.func(1, "12 December 2026")
+    get.assert_not_called()
+    post.assert_not_called()
+    assert "Provide at least one modification" in result["error"]
+
+
+def test_a_single_modification_still_submits() -> None:
+    with patch("tools.domains.loans.get_fineract_today", return_value="14 October 2026"), patch.object(
+        fineract_client, "execute_post", return_value={"resourceId": 1}
+    ) as post:
+        result = reschedule_loan.func(1, "12 December 2026", adjusted_due_date="15 March 2027", reschedule_reason_id=30)
+    assert result == {"resourceId": 1}
+    post.assert_called_once_with(
+        "rescheduleloans",
+        {
+            "loanId": 1,
+            "rescheduleFromDate": "12 December 2026",
+            "submittedOnDate": "14 October 2026",
+            "rescheduleReasonId": 30,
+            "rescheduleReasonComment": "Rescheduled via AI Agent",
+            "dateFormat": "dd MMMM yyyy",
+            "locale": "en",
+            "adjustedDueDate": "15 March 2027",
+        },
+    )

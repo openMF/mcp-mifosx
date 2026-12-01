@@ -825,7 +825,8 @@ def reschedule_loan_app(loanId: int, rescheduleFromDate: str, adjustedDueDate: s
                          rescheduleReasonId: int = None) -> dict:
     """Submit a loan reschedule request. Use when a client needs modified repayment terms.
     Dates must be in 'dd MMMM yyyy' format (e.g. '15 March 2026').
-    At least one modification (adjustedDueDate, newInterestRate, graceOnPrincipal, or extraTerms) is required.
+    At least one modification (adjustedDueDate, newInterestRate, graceOnPrincipal, or extraTerms) is required;
+    without one, nothing is submitted.
     rescheduleReasonId is required by Fineract (a LoanRescheduleReason code value). If it is
     missing, nothing is submitted and the error lists the configured reasons
     (id = name) so you can ask the user which one applies."""
