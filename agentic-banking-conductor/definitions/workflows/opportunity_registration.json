@@ -1,0 +1,39 @@
+{
+  "name": "opportunity_registration",
+  "version": 1,
+  "schemaVersion": 2,
+  "description": "A qualified opportunity registered in Fineract: client, identity document, loan application and note (OpenFn workflow opportunity-registration)",
+  "timeoutSeconds": 900,
+  "timeoutPolicy": "TIME_OUT_WF",
+  "tasks": [
+    {
+      "name": "registration_read_and_check",
+      "taskReferenceName": "registration_read_and_check",
+      "type": "SIMPLE",
+      "inputParameters": {
+        "state": {
+          "data": "${workflow.input}"
+        }
+      }
+    },
+    {
+      "name": "registration_register_in_fineract",
+      "taskReferenceName": "registration_register_in_fineract",
+      "type": "SIMPLE",
+      "inputParameters": {
+        "state": "${registration_read_and_check.output}"
+      }
+    },
+    {
+      "name": "registration_record_registration",
+      "taskReferenceName": "registration_record_registration",
+      "type": "SIMPLE",
+      "inputParameters": {
+        "state": "${registration_register_in_fineract.output}"
+      }
+    }
+  ],
+  "outputParameters": {
+    "data": "${registration_record_registration.output}"
+  }
+}

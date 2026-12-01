@@ -132,5 +132,8 @@ test("a worker builds only the clients its job needs, from its environment", () 
   const ctx = context(["los"], { LOS_URL: "http://los:8000", LOS_TOKEN: "t" });
   assert.deepEqual(Object.keys(ctx), ["los"]);
   assert.throws(() => context(["los"], { LOS_URL: "http://los:8000" }), /LOS_TOKEN is not set/);
-  assert.throws(() => context(["fineract"], {}), /unknown client fineract/);
+  assert.throws(() => context(["nothing"], {}), /unknown client nothing/);
+  const fineract = { FINERACT_URL: "https://fineract:8443/fineract-provider/api/v1", FINERACT_USERNAME: "agent-x", FINERACT_PASSWORD: "pw" };
+  assert.deepEqual(Object.keys(context(["los", "fineract"], { LOS_URL: "http://los:8000", LOS_TOKEN: "t", ...fineract })), ["los", "fineract"]);
+  assert.throws(() => context(["fineract"], { ...fineract, FINERACT_PASSWORD: "" }), /FINERACT_PASSWORD is not set/);
 });

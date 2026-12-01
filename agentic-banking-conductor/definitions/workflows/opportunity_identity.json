@@ -1,0 +1,39 @@
+{
+  "name": "opportunity_identity",
+  "version": 1,
+  "schemaVersion": 2,
+  "description": "The newest CURP constancia of an opportunity in documents, read by the vision model and checked by rules (OpenFn workflow opportunity-identity)",
+  "timeoutSeconds": 900,
+  "timeoutPolicy": "TIME_OUT_WF",
+  "tasks": [
+    {
+      "name": "identity_read_document",
+      "taskReferenceName": "identity_read_document",
+      "type": "SIMPLE",
+      "inputParameters": {
+        "state": {
+          "data": "${workflow.input}"
+        }
+      }
+    },
+    {
+      "name": "identity_read_curp",
+      "taskReferenceName": "identity_read_curp",
+      "type": "SIMPLE",
+      "inputParameters": {
+        "state": "${identity_read_document.output}"
+      }
+    },
+    {
+      "name": "identity_record_check",
+      "taskReferenceName": "identity_record_check",
+      "type": "SIMPLE",
+      "inputParameters": {
+        "state": "${identity_read_curp.output}"
+      }
+    }
+  ],
+  "outputParameters": {
+    "data": "${identity_record_check.output}"
+  }
+}

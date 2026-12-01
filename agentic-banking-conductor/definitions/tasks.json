@@ -7,5 +7,122 @@
     "responseTimeoutSeconds": 60,
     "pollTimeoutSeconds": 60,
     "timeoutPolicy": "TIME_OUT_WF"
+  },
+  {
+    "name": "eligibility_read_opportunity",
+    "description": "Read the opportunity from the LOS (OpenFn job read-opportunity)",
+    "retryCount": 0,
+    "timeoutSeconds": 60,
+    "responseTimeoutSeconds": 60,
+    "pollTimeoutSeconds": 60,
+    "timeoutPolicy": "TIME_OUT_WF"
+  },
+  {
+    "name": "eligibility_look_up_applicant",
+    "description": "Look the applicant up in Fineract (OpenFn job look-up-applicant)",
+    "retryCount": 0,
+    "timeoutSeconds": 60,
+    "responseTimeoutSeconds": 60,
+    "pollTimeoutSeconds": 60,
+    "timeoutPolicy": "TIME_OUT_WF"
+  },
+  {
+    "name": "eligibility_decide_eligibility",
+    "description": "Apply the eligibility rules and record the decision (OpenFn job decide-eligibility)",
+    "retryCount": 0,
+    "timeoutSeconds": 60,
+    "responseTimeoutSeconds": 60,
+    "pollTimeoutSeconds": 60,
+    "timeoutPolicy": "TIME_OUT_WF"
+  },
+  {
+    "name": "registration_read_and_check",
+    "description": "Read the qualified opportunity from the LOS and check it (OpenFn job read-and-check)",
+    "retryCount": 0,
+    "timeoutSeconds": 60,
+    "responseTimeoutSeconds": 60,
+    "pollTimeoutSeconds": 60,
+    "timeoutPolicy": "TIME_OUT_WF"
+  },
+  {
+    "name": "registration_register_in_fineract",
+    "description": "Create the client, its identity document, the loan application and note in Fineract (OpenFn job register-in-fineract)",
+    "retryCount": 0,
+    "timeoutSeconds": 120,
+    "responseTimeoutSeconds": 120,
+    "pollTimeoutSeconds": 60,
+    "timeoutPolicy": "TIME_OUT_WF"
+  },
+  {
+    "name": "registration_record_registration",
+    "description": "Record the Fineract ids in the LOS (OpenFn job record-registration)",
+    "retryCount": 0,
+    "timeoutSeconds": 60,
+    "responseTimeoutSeconds": 60,
+    "pollTimeoutSeconds": 60,
+    "timeoutPolicy": "TIME_OUT_WF"
+  },
+  {
+    "name": "identity_read_document",
+    "description": "Read the newest CURP document from the LOS (OpenFn job read-document)",
+    "retryCount": 0,
+    "timeoutSeconds": 60,
+    "responseTimeoutSeconds": 60,
+    "pollTimeoutSeconds": 60,
+    "timeoutPolicy": "TIME_OUT_WF"
+  },
+  {
+    "name": "identity_read_curp",
+    "description": "Read the CURP with the vision model (OpenFn job read-curp)",
+    "retryCount": 0,
+    "timeoutSeconds": 600,
+    "responseTimeoutSeconds": 600,
+    "pollTimeoutSeconds": 60,
+    "timeoutPolicy": "TIME_OUT_WF"
+  },
+  {
+    "name": "identity_record_check",
+    "description": "Apply the document rules and record the result (OpenFn job record-check)",
+    "retryCount": 0,
+    "timeoutSeconds": 60,
+    "responseTimeoutSeconds": 60,
+    "pollTimeoutSeconds": 60,
+    "timeoutPolicy": "TIME_OUT_WF"
+  },
+  {
+    "name": "assessment_read_opportunity",
+    "description": "Read the opportunity in assessing from the LOS (OpenFn job read-opportunity)",
+    "retryCount": 0,
+    "timeoutSeconds": 60,
+    "responseTimeoutSeconds": 60,
+    "pollTimeoutSeconds": 60,
+    "timeoutPolicy": "TIME_OUT_WF"
+  },
+  {
+    "name": "assessment_bureau_and_rules",
+    "description": "Query the bureau and apply the rules (OpenFn job bureau-and-rules)",
+    "retryCount": 0,
+    "timeoutSeconds": 60,
+    "responseTimeoutSeconds": 60,
+    "pollTimeoutSeconds": 60,
+    "timeoutPolicy": "TIME_OUT_WF"
+  },
+  {
+    "name": "assessment_decision_support",
+    "description": "Decision support: agent-decision and the guardrail (OpenFn job decision-support)",
+    "retryCount": 0,
+    "timeoutSeconds": 300,
+    "responseTimeoutSeconds": 300,
+    "pollTimeoutSeconds": 60,
+    "timeoutPolicy": "TIME_OUT_WF"
+  },
+  {
+    "name": "assessment_record_assessment",
+    "description": "Record the assessment in the LOS (OpenFn job record-assessment)",
+    "retryCount": 0,
+    "timeoutSeconds": 60,
+    "responseTimeoutSeconds": 60,
+    "pollTimeoutSeconds": 60,
+    "timeoutPolicy": "TIME_OUT_WF"
   }
 ]
