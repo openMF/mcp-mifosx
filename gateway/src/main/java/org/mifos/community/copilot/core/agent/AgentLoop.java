@@ -865,11 +865,7 @@ public final class AgentLoop {
                         paragraph(reasoning, "");
                     }
                 }
-                case "action_card" -> {
-                    if (data.get("human_summary") != null) {
-                        paragraph(response, "Awaiting confirmation: " + text(data.get("human_summary")));
-                    }
-                }
+                case "action_card" -> card(data);
                 case "error" -> paragraph(response, text(data.get("message")));
                 default -> {
                     // Steps, suggestions and done carry nothing a reader of the record needs.
@@ -888,6 +884,32 @@ public final class AgentLoop {
 
         String response() {
             return response.toString().strip();
+        }
+
+        /**
+         * A card as the officer read it: the summary of an approval or the title of a receipt,
+         * then each row. The rows are where the amount, the date and the account are, which is
+         * what the officer actually agreed to and what came of it.
+         */
+        private void card(Map<String, Object> data) {
+            Object summary = data.get("human_summary");
+            Object receipt = data.get("card");
+            String heading;
+            Object rows;
+            if (summary != null) {
+                heading = "Awaiting confirmation: " + text(summary);
+                rows = data.get("rows");
+            } else if (receipt instanceof Map<?, ?> display && display.get("title") != null) {
+                heading = text(display.get("title"));
+                rows = display.get("data");
+            } else {
+                return;
+            }
+            StringBuilder text = new StringBuilder(heading);
+            if (rows instanceof Map<?, ?> values) {
+                values.forEach((label, value) -> text.append('\n').append(label).append(": ").append(value));
+            }
+            paragraph(response, text.toString());
         }
 
         private static void paragraph(StringBuilder into, String text) {

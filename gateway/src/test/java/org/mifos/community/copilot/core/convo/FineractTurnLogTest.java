@@ -222,6 +222,51 @@ class FineractTurnLogTest {
                 .containsExactly("first", "second");
     }
 
+    /** A full queue must not let a later turn overtake earlier ones, or a decision beat its card. */
+    @Test
+    void aTurnThatFindsTheQueueFullWaitsItsTurnRatherThanJumpingIt() throws Exception {
+        java.util.concurrent.ThreadPoolExecutor filer = new java.util.concurrent.ThreadPoolExecutor(1, 1, 0,
+                java.util.concurrent.TimeUnit.SECONDS, new java.util.concurrent.ArrayBlockingQueue<>(1),
+                FineractTurnLog::waitForRoom);
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        List<String> order = java.util.Collections.synchronizedList(new ArrayList<>());
+        filer.execute(() -> {
+            await(release);
+            order.add("card");
+        });
+        filer.execute(() -> order.add("second"));
+        Thread caller = new Thread(() -> filer.execute(() -> order.add("decision")));
+        caller.start();
+        caller.join(300);
+        assertThat(caller.isAlive()).as("the overflowing turn waits for room").isTrue();
+
+        release.countDown();
+        caller.join(5_000);
+        filer.shutdown();
+        assertThat(filer.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+
+        assertThat(order).containsExactly("card", "second", "decision");
+    }
+
+    @Test
+    void aTurnRecordedAfterShutdownIsRefusedRatherThanQueuedForNobody() {
+        java.util.concurrent.ThreadPoolExecutor filer = new java.util.concurrent.ThreadPoolExecutor(1, 1, 0,
+                java.util.concurrent.TimeUnit.SECONDS, new java.util.concurrent.ArrayBlockingQueue<>(1),
+                FineractTurnLog::waitForRoom);
+        filer.shutdown();
+
+        assertThatThrownBy(() -> filer.execute(() -> { }))
+                .isInstanceOf(java.util.concurrent.RejectedExecutionException.class);
+    }
+
+    private static void await(java.util.concurrent.CountDownLatch latch) {
+        try {
+            latch.await(5, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
     /** A warning says a turn is missing from the record and never what the turn said. */
     @Test
     void aWarningNeverCarriesWhatTheTurnSaid() {

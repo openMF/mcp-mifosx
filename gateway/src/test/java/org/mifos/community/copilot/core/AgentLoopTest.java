@@ -135,7 +135,44 @@ class AgentLoopTest {
         filingLoop().runTurn(null, "approve loan 42", Map.of(), officer, sink);
 
         assertThat(filed).singleElement().satisfies((turn) -> assertThat(turn.response())
-                .isEqualTo("Awaiting confirmation: Approve Weekly Loan for Aisha Bello"));
+                .isEqualTo("Awaiting confirmation: Approve Weekly Loan for Aisha Bello\nClient: Aisha Bello"
+                        + "\nProduct: Weekly Loan"));
+    }
+
+    /** The officer agrees to an amount and a date, not a summary line, so those go on the record. */
+    @Test
+    void aCardIsFiledWithTheValuesTheOfficerIsAskedToConfirm() {
+        llm.enqueue(new LlmResult("", List.of(new LlmToolCall("c1", "write_tool",
+                Map.of("loanId", 42, "approvedLoanAmount", 28000, "approvedOnDate", "2026-08-21")))));
+
+        filingLoop().runTurn(null, "approve loan 42 for 28000", Map.of(), officer, sink);
+
+        Map<?, ?> rows = (Map<?, ?>) sink.byName("action_card").data().get("rows");
+        assertThat(filed).singleElement().satisfies((turn) -> {
+            assertThat(turn.response()).startsWith("Awaiting confirmation: Approve Weekly Loan for Aisha Bello");
+            rows.forEach((label, value) -> assertThat(turn.response()).contains(label + ": " + value));
+            assertThat(turn.response()).contains("Approved amount: ").contains("Approval date: ");
+        });
+    }
+
+    /** The receipt after a write is what tells a reviewer which loan changed. */
+    @Test
+    void aDecisionIsFiledWithTheReceiptTheOfficerWasShown() {
+        llm.enqueue(new LlmResult("", List.of(new LlmToolCall("c1", "mifos_loan_approve", Map.of("loanId", 42)))));
+        AgentLoop loop = filingLoop();
+        loop.runTurn(null, "approve loan 42", Map.of(), officer, sink);
+        String cardId = String.valueOf(sink.byName("action_card").data().get("card_id"));
+        executor.nextResult = "{\"loanId\":42,\"clientId\":7,\"resourceId\":42}";
+        RecordingSink decisionSink = new RecordingSink();
+        llm.enqueue(new LlmResult("All done.", List.of()));
+
+        loop.resume(cardId, true, Map.of(), officer, decisionSink);
+
+        Map<?, ?> receipt = (Map<?, ?>) decisionSink.events.stream()
+                .filter((event) -> event.data().get("card") != null).findFirst().orElseThrow().data().get("card");
+        assertThat(filed.get(1).response()).contains(String.valueOf(receipt.get("title")));
+        ((Map<?, ?>) receipt.get("data")).forEach((label, value) ->
+                assertThat(filed.get(1).response()).contains(label + ": " + value));
     }
 
     @ParameterizedTest

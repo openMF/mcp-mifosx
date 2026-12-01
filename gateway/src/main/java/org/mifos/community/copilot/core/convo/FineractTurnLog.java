@@ -29,6 +29,7 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
@@ -67,10 +68,13 @@ public final class FineractTurnLog implements TurnLog, AutoCloseable {
     private static final Duration TIMEOUT = Duration.ofSeconds(15);
 
     /**
-     * Turns waiting to be filed. Past this many the turn's own thread files it, which slows that
-     * officer down a little rather than dropping a record or holding an unbounded backlog.
+     * Turns waiting to be filed. Past this many, the next turn waits for a free place rather than
+     * being dropped, held in an unbounded backlog, or filed out of order on its own thread.
      */
     private static final int QUEUE = 1_000;
+
+    /** How long a stopping gateway waits for queued turns before giving up on them. */
+    private static final Duration DRAIN = Duration.ofSeconds(30);
 
     private final HttpClient http;
     private final ObjectMapper mapper = new ObjectMapper();
@@ -98,7 +102,24 @@ public final class FineractTurnLog implements TurnLog, AutoCloseable {
                     Thread thread = new Thread(task, "copilot-turn-filer");
                     thread.setDaemon(true);
                     return thread;
-                }, new ThreadPoolExecutor.CallerRunsPolicy()));
+                }, FineractTurnLog::waitForRoom));
+    }
+
+    /**
+     * A full queue makes the turn wait for room behind the ones already queued, so every turn is
+     * still filed by the one worker, in order. Running it on the caller's thread instead would let
+     * it overtake them, and a decision could reach Fineract before the card it decides.
+     */
+    static void waitForRoom(Runnable filing, ThreadPoolExecutor filer) {
+        if (filer.isShutdown()) {
+            throw new RejectedExecutionException("Turn filing has stopped");
+        }
+        try {
+            filer.getQueue().put(filing);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new RejectedExecutionException("Interrupted while waiting to file a turn", e);
+        }
     }
 
     /** As above, filing on {@code filer}; tests pass one that runs each filing at once. */
@@ -125,14 +146,18 @@ public final class FineractTurnLog implements TurnLog, AutoCloseable {
         }
     }
 
-    /** Files what is still queued before the gateway stops, so a shutdown does not lose turns. */
+    /**
+     * Files what is still queued before the gateway stops, waiting up to {@link #DRAIN}. Turns
+     * still queued after that are not filed, and the warning says how many.
+     */
     @Override
     public void close() throws InterruptedException {
         if (filer instanceof ExecutorService service) {
             service.shutdown();
-            if (!service.awaitTermination(30, TimeUnit.SECONDS)) {
+            if (!service.awaitTermination(DRAIN.toSeconds(), TimeUnit.SECONDS)) {
+                int lost = service.shutdownNow().size();
                 System.getLogger(FineractTurnLog.class.getName()).log(System.Logger.Level.WARNING,
-                        "Copilot turns still queued at shutdown were not filed in Fineract");
+                        "{0} Copilot turns still queued at shutdown were not filed in Fineract", lost);
             }
         }
     }
