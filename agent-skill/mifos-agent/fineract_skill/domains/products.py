@@ -55,3 +55,53 @@ def get_savings_product(client: FineractClient, product_id: int) -> dict[str, An
         return safe_result(client.get(f"savingsproducts/{product_id}"))
     except FineractError as exc:
         return safe_result(None, error=str(exc))
+
+
+_PRODUCT_ENDPOINTS = {"loan": "loanproducts", "savings": "savingsproducts"}
+
+
+def product_required(client: FineractClient, kind: str) -> dict[str, Any]:
+    """Error for a new loan or savings account with no product, listing the products Fineract has.
+
+    Fineract has no default product: ``LoanApplicationValidator`` and
+    ``SavingsAccountDataValidator`` check ``productId`` with ``notNull()``. Product ids
+    are tenant data (the order products were created in), so no id is right
+    everywhere, and guessing one opens the account on a product nobody chose, with
+    that product's interest, terms and currency. The configured products are
+    returned instead so the agent can ask the user which one applies.
+
+    Parameters
+    ----------
+    client : FineractClient
+        Client used to read the tenant's products.
+    kind : str
+        ``"loan"`` or ``"savings"``: which products to list, also used in the message.
+
+    Returns
+    -------
+    dict
+        Always a failure envelope, ``{"ok": False, "error": ...}``. When products are
+        configured it also has ``"<kind>_products"``: a list of ``{"id", "name"}``. The
+        message spells the products out too, since some agents only see the message.
+    """
+    try:
+        products = client.get(_PRODUCT_ENDPOINTS[kind])
+    except FineractError as exc:
+        return safe_result(None, error=f"product_id is required for a new {kind} account, and the {kind} products could not be loaded: {exc}")
+    options = [
+        {"id": p.get("id"), "name": p.get("name")}
+        for p in products
+        if isinstance(p, dict) and p.get("id") is not None
+    ] if isinstance(products, list) else []
+    if not options:
+        reason = (
+            f"product_id is required for a new {kind} account, but no {kind} products are "
+            f"configured. Add a {kind} product in Fineract first."
+        )
+        return safe_result(None, error=reason)
+    listed = "; ".join(f"{option['id']} = {option['name']}" for option in options)
+    return {
+        "ok": False,
+        "error": f"product_id is required for a new {kind} account. Ask the user which {kind} product applies: {listed}.",
+        f"{kind}_products": options,
+    }
