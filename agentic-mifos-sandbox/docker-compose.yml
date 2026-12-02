@@ -136,9 +136,10 @@ services:
 
   fineract:
     <<: *hardened
-    # Pinned by digest (same build as the web app's e2e suite): apache/fineract
-    # publishes several tags a day and `latest` moves under you.
-    image: ${FINERACT_IMAGE:-apache/fineract:7ac780192@sha256:c3722d8475e140949b6bbec505833f0b5e5a6c27f8f8bd8d2ac38ff7df20fa05}
+    # Pinned by digest (develop of 2026-11-30, the build the web app's nightly
+    # e2e suite passed that day): apache/fineract publishes several tags a day
+    # and `latest` moves under you.
+    image: ${FINERACT_IMAGE:-apache/fineract:0af182c14b@sha256:427aa242c504bfcd8ed034ee6e753c1ca1896a55f1394d61a723a289cbce244a}
     depends_on:
       fineract-db:
         condition: service_healthy
