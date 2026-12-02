@@ -220,7 +220,7 @@ class Races(demo.Demo):
             return kind
         delay = FIRST
         while at(delay) not in ("window", "after") and delay < LAST:
-            delay *= 2
+            delay = min(delay * 2, LAST)  # LAST is the last delay tried
         for _ in range(REFINE_ROUNDS):
             before = [d for d, kind in seen if kind == "before"]
             after = [d for d, kind in seen if kind == "after"]
@@ -236,7 +236,7 @@ class Races(demo.Demo):
 
     # The cases --------------------------------------------------------------
     def intake_same_person(self) -> Verdict:
-        rounds, missed, runs_all, gaps = self.same_person_rounds, 0, [], []
+        rounds, missed, wrong, runs_all, gaps = self.same_person_rounds, 0, 0, [], []
         for r in range(1, rounds + 1):
             curp, external_id, phone = self.applicant("same-person")
             runs = self.together([partial(self.workflow, "intake", self.lead(curp, f"{external_id}-{n}", phone), INTAKE_KEY)
@@ -244,14 +244,22 @@ class Races(demo.Demo):
             runs_all += runs
             found = self.los_ok("GET", f"/opportunities?national_id={curp}&limit=50")["opportunities"]
             left = sum(o["stage"] == "new" for o in found)
-            missed += left != 1
+            set_aside = sum(o["stage"] == "paused" and o.get("reason_code") == "possible_duplicate" for o in found)
+            # Every lead recorded: one kept new, each of the others paused as its possible duplicate
+            right = len(found) == LEADS and left == 1 and set_aside == LEADS - 1
+            missed += left > 1
+            wrong += not right and left <= 1
             # How close the race came: the duplicate check of the second can miss the first only
             # when both search before either creates, a few tens of milliseconds
             created = sorted(datetime.datetime.fromisoformat(o["created_at"]).timestamp() for o in found)
             gaps.append((created[1] - created[0]) * 1000 if len(created) > 1 else 0)
-            self.screen.line(f"round {r}: {len(found)} opportunities, the first two {gaps[-1]:.0f} ms apart, {left} left new"
-                             + (" (DUPLICATE MISSED)" if left > 1 else "") + f"; replies: {', '.join(map(str, runs))}")
+            flag = ("" if right else " (DUPLICATE MISSED)" if left > 1
+                    else f" (EXPECTED {LEADS}: ONE NEW, THE REST PAUSED AS possible_duplicate)")
+            self.screen.line(f"round {r}: {len(found)} opportunities, the first two {gaps[-1]:.0f} ms apart, {left} left new, "
+                             f"{set_aside} set aside{flag}; replies: {', '.join(map(str, runs))}")
         problems = [p for p in (f"{missed} of {rounds} rounds left more than one opportunity new" if missed else "",
+                                (f"{wrong} of {rounds} rounds did not record {LEADS} leads, one new and the others paused as "
+                                 "possible_duplicate") if wrong else "",
                                 bad_replies(runs_all)) if p]
         if problems:
             return Verdict("FAIL", "; ".join(problems))
