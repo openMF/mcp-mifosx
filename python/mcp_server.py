@@ -447,10 +447,10 @@ def get_group_accounts(groupId: StrictInt) -> dict:
     -------
     dict
         A dictionary containing the group's accounts:
-        - loanAccounts: list of loan accounts associated with the group
-        - savingsAccounts: list of savings accounts associated with the group
-        - memberLoanAccounts: list of loan accounts associated with group members
-        - memberSavingsAccounts: list of savings accounts associated with group members
+        - loanAccounts: list of loan accounts associated with the group (may be omitted when empty; not guaranteed to be present in every response)
+        - savingsAccounts: list of savings accounts associated with the group (may be omitted when empty; not guaranteed to be present in every response)
+        - memberLoanAccounts: list of loan accounts associated with group members (may be omitted when empty; not guaranteed to be present in every response)
+        - memberSavingsAccounts: list of savings accounts associated with group members (may be omitted when empty; not guaranteed to be present in every response)
     """
     return get_group_accounts_domain.func(groupId)
 
