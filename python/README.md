@@ -204,7 +204,7 @@ All tools are registered in `mcp_server.py` with `@mcp.tool()` and are discovera
 | `get_loan_app_template`        | Get pre-filled loan application template with product defaults and charges (`clientId`; optional `productId=None`) |
 | `undo_approval`                | Undo a loan approval so terms can be modified (`loanId`; approved, not-yet-disbursed loans only) |
 | `undo_disbursal`               | Undo a loan disbursal to reverse funds and return the loan to approved status (`loanId`) |
-| `reschedule_loan_app`          | Submit a loan reschedule request (`loanId`, `rescheduleFromDate`; optional `adjustedDueDate=None`, `newInterestRate=None`, `graceOnPrincipal=None`, `extraTerms=None`, `reason='Rescheduled via AI Agent'`, `rescheduleReasonId=None`) |
+| `reschedule_loan_app` | Submit a loan reschedule request (`loanId`, `rescheduleFromDate`; optional `adjustedDueDate=None`, `newInterestRate=None`, `graceOnPrincipal=None`, `extraTerms=None`, `reason='Rescheduled via AI Agent'`, `rescheduleReasonId=None`). **Note:** Although `rescheduleReasonId` defaults to `None`, a valid reason ID must be provided for successful request submission. |
 | `update_existing_loan`         | Update principal, term, or product on a draft or submitted loan application (`loanId`; optional `principal=None`, `months=None`, `productId=None`) |
 | `delete_loan_app`              | Delete a draft or submitted (pending) loan application (`loanId`) |
 
