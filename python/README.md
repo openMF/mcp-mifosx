@@ -144,7 +144,7 @@ This server is **framework-agnostic**. Any application that speaks the MCP proto
 
 All tools are registered in `mcp_server.py` with `@mcp.tool()` and are discoverable by any MCP client.
 
-### 👤 Clients (16 tools)
+### 👤 Clients (18 tools)
 
 | Tool                      | Description                                     |
 | ------------------------- | ----------------------------------------------- |
@@ -164,6 +164,8 @@ All tools are registered in `mcp_server.py` with `@mcp.tool()` and are discovera
 | `get_addresses`           | Show a client's registered addresses            |
 | `create_lending_group`    | Create a lending group                          |
 | `get_group`               | Show group details and members                  |
+| `update_existing_client`  | Update an existing client's details (`clientId`; optional `firstname=None`, `lastname=None`, `mobileNo=None`, `externalId=None`) |
+| `delete_client_profile`   | Delete a client profile (`clientId`; validates client exists before executing) |
 
 ### 📸 Document capture & verification (3 tools)
 
@@ -184,7 +186,7 @@ All tools are registered in `mcp_server.py` with `@mcp.tool()` and are discovera
 | `get_center`             | Show details for a center        |
 | `create_new_center`      | Create a new center              |
 
-### 💳 Loans (11 tools)
+### 💳 Loans (17 tools)
 
 | Tool                           | Description                              |
 | ------------------------------ | ---------------------------------------- |
@@ -199,6 +201,21 @@ All tools are registered in `mcp_server.py` with `@mcp.tool()` and are discovera
 | `make_repayment`               | Make a repayment on an active loan       |
 | `apply_loan_fee`               | Apply a fee/charge to a loan             |
 | `waive_loan_interest`          | Waive interest on a loan                 |
+| `get_loan_app_template`        | Get pre-filled loan application template with product defaults and charges (`clientId`; optional `productId=None`) |
+| `undo_approval`                | Undo a loan approval so terms can be modified (`loanId`; approved, not-yet-disbursed loans only) |
+| `undo_disbursal`               | Undo a loan disbursal to reverse funds and return the loan to approved status (`loanId`) |
+| `reschedule_loan_app`          | Submit a loan reschedule request (`loanId`, `rescheduleFromDate`; optional `adjustedDueDate=None`, `newInterestRate=None`, `graceOnPrincipal=None`, `extraTerms=None`, `reason='Rescheduled via AI Agent'`, `rescheduleReasonId=None`) |
+| `update_existing_loan`         | Update principal, term, or product on a draft or submitted loan application (`loanId`; optional `principal=None`, `months=None`, `productId=None`) |
+| `delete_loan_app`              | Delete a draft or submitted (pending) loan application (`loanId`) |
+
+### 🏦 Products (4 tools)
+
+| Tool                              | Description |
+| --------------------------------- | ----------- |
+| `list_available_loan_products`    | List all loan products with principal ranges, interest rates, and repayment terms (no parameters) |
+| `get_loan_product_details`        | Get full details for a loan product including charges, interest rules, and amortization type (`productId`) |
+| `list_available_savings_products` | List all savings products with interest rates and minimum balances (no parameters) |
+| `get_savings_product_details`     | Get full details for a savings product including interest compounding rules and charges (`productId`) |
 
 ### 💰 Savings (9 tools)
 
@@ -213,6 +230,15 @@ All tools are registered in `mcp_server.py` with `@mcp.tool()` and are discovera
 | `withdraw`                 | Withdraw money from a savings account      |
 | `apply_savings_fee`        | Apply a charge to a savings account        |
 | `calc_post_interest`       | Post accrued interest to a savings account |
+
+### 💰 Charges (4 tools)
+
+| Tool                     | Description |
+| ------------------------ | ----------- |
+| `list_all_charges`       | List all available charge definitions (fees and penalties) in the system (no parameters) |
+| `get_charge`             | Get details of a specific charge by its ID (`chargeId`) |
+| `create_new_charge`      | Create a new charge definition (`name`, `amount`; optional `currencyCode='USD'`, `chargeAppliesTo=1`, `chargeTimeType=2`, `chargeCalculationType=1`, `isPenalty=False`, `isActive=True`) |
+| `update_existing_charge` | Update an existing charge definition (`chargeId`; optional `name=None`, `amount=None`, `isActive=None`) |
 
 ### 🏢 Staff & Offices (4 tools)
 
@@ -230,6 +256,24 @@ All tools are registered in `mcp_server.py` with `@mcp.tool()` and are discovera
 | `list_accounts`        | List GL accounts (Chart of Accounts)              |
 | `list_journal_entries` | List journal entries by account or transaction ID |
 | `record_journal_entry` | Record a manual debit/credit journal entry        |
+
+### 📈 Reports (5 tools)
+
+| Tool                       | Description |
+| -------------------------- | ----------- |
+| `list_all_reports`         | List all Fineract report definitions (optional `reportType=None`: `'Table'`, `'Chart'`, `'SMS'`, `'Text'`, `'Pentaho'`) |
+| `get_report_definition`    | Get the full definition (SQL, parameters, type) for a specific report (`reportId`) |
+| `run_fineract_report`      | Run a Fineract report by exact name and return the results (`reportName`; optional `params=None`) |
+| `create_report_definition` | Register a new report definition in Fineract (`reportName`, `reportType`, `reportSql`; optional `description=''`) |
+| `update_report_definition` | Update an existing report definition; only provided fields are changed (`reportId`; optional `reportName=None`, `reportType=None`, `reportSql=None`, `description=None`) |
+
+### 📋 Code Tables (3 tools)
+
+| Tool                  | Description |
+| --------------------- | ----------- |
+| `list_system_codes`   | List all system codes (dropdown categories like Gender, Client Type, ID Type) (no parameters) |
+| `get_code_values`     | Get dropdown values for a specific code (`codeId`) |
+| `list_all_datatables` | List all registered data tables (custom fields, additional data extensions) (no parameters) |
 
 ---
 
