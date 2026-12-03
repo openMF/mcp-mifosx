@@ -275,10 +275,11 @@ Both engines run the same five opportunity workflows, with the same rules, again
 | **The CURP image in run data** | It passes through the run's state | Never in Conductor: fetched inside the task that needs it |
 | **The applicant's details in run data** | Names, CURPs and phone numbers in each run's input and state, in Lightning's UI behind its login (7.4) | The same in each workflow's input and each task's input and output, which anyone on the host can read in its UI (7.4) |
 | **Limits and retries** | Each run at most 900 s; no retries | Each task its own limit; retries off, but settable per task; a task no worker picks up within 60 s times the workflow out |
+| **Concurrent requests** (4.13) | The same races, as the rules are the same; hit less often, as its worker starts simultaneous runs 0.05 to 1.1 s apart | The same races, hit more often: its tasks run closer together |
 | **Scaling** (not measured) | One worker runs every workflow, two runs at a time (`LIGHTNING_WORKER_CAPACITY`): more capacity, or more workers | Each workflow's worker scales on its own, polling its own queue |
 | **Licence** | LGPL-3.0 (the worker: ISC) | Apache-2.0 |
 
-In short: the same results. On this laptop, Conductor ran the demo in less than half the time, each workflow 1.7 to 7 times faster, and gives each workflow's worker only its own credentials, with the CURP image kept out of its run data. OpenFn started in under a third of the time and idled on about two thirds of the memory and 1% of a CPU core, against Conductor's 29%; its authentication is built in (the webhooks' keys, the UI's login, the worker's secret), where Conductor OSS needs the entry in front and leaves its API open inside the sandbox (7.4). Neither was measured under load.
+In short: the same results. On this laptop, Conductor ran the demo in less than half the time, each workflow 1.7 to 7 times faster, and gives each workflow's worker only its own credentials, with the CURP image kept out of its run data. OpenFn started in under a third of the time and idled on about two thirds of the memory and 1% of a CPU core, against Conductor's 29%; its authentication is built in (the webhooks' keys, the UI's login, the worker's secret), where Conductor OSS needs the entry in front and leaves its API open inside the sandbox (7.4). Under concurrent requests both have the same races (4.13), and neither was measured under load.
 
 ## 4. Using it
 
@@ -519,6 +520,34 @@ Checked in November 2026 on each engine, one after the other (the states built t
 
 Both engines recorded the same check, assessment and stage in the LOS, and Conductor's database held no CURP image afterwards. With the channels' key, the entry answers 401.
 
+### 4.13 Race tests: the flow under concurrent requests
+
+`scripts/race_tests.py` makes two things happen at once that a working day can, and checks that the outcome is safe: no duplicate left unnoticed, no decision on data that changed after it was read, nothing in Fineract that the LOS does not know of, and a clean answer for every caller. It reaches the sandbox the demo's way (4.9), on either engine, and needs what the demo's `--fast` run needs: no vision model or decision agent, as the officer records the identity checks.
+
+```bash
+python3 scripts/race_tests.py                      # every case, on OpenFn
+python3 scripts/race_tests.py --engine conductor   # on Conductor OSS (the conductor profile up as well)
+python3 scripts/race_tests.py --only registration-vs-discard
+python3 scripts/race_tests.py --list               # the cases and what each checks
+```
+
+Every case also requires a clean answer to each request: the workflow's result, not a failed run. Measured in December 2026 on the laptop of 4.9, over three runs on Conductor and two on OpenFn:
+
+| Case | What happens | Passes when | Today, on both engines |
+|---|---|---|---|
+| `intake-same-person` | 4 leads for one person at once: the same CURP and phone, other external IDs | One stays `new`; the others are paused as `possible_duplicate` | **Fails.** Intake searches for a duplicate, then creates, and nothing in the LOS keeps two leads apart, so two can both stay `new` (7.4). Caught in 8 of 9 rounds on Conductor, 2 of 20 on OpenFn |
+| `intake-resent` | One lead sent 4 times at once: the same external ID | One opportunity; every reply `complete` or `already_received` | **Fails on a reply.** One opportunity, as the LOS keeps external IDs unique, but a resend that loses the race gets a failed run (the LOS's 409). In 7 of 9 rounds on Conductor, 2 of 6 on OpenFn |
+| `eligibility-vs-edit` | The officer raises the amount above the product's limit while eligibility runs | Eligibility never moves an opportunity on after an edit it did not check | **Fails.** An edit between eligibility's read and its move is not seen, and the opportunity moves on to `documents` (7.4). Found on every run: an edit 0.5 to 3.4 s after asking, on Conductor; 3.5 to 6 s, on OpenFn |
+| `eligibility-twice` | Eligibility asked twice at once | One move to `documents`; both replies clean | **Fails on a reply.** One move, but the second run fails (the LOS's 403). In 9 of 9 rounds on Conductor, 5 of 6 on OpenFn |
+| `registration-twice` | Registration asked twice: at once, and the second once the first has created the client in Fineract | One client, loan application, identity document and note in Fineract; both replies clean | **Fails on a reply.** One of each, as Fineract keeps external IDs unique, but asked at once the second run fails (Fineract's 403 on the client), in every such round. Asked once the client exists, the second answers cleanly |
+| `registration-vs-discard` | The officer discards the opportunity while registration runs | Never a client or loan application in Fineract for an opportunity the LOS discarded | **Fails.** Registration writes to Fineract before the LOS records it, so a discard in between leaves the loan application in Fineract, pending approval (7.4). Found on every run: a discard 0.5 to 4.3 s after asking, on Conductor; 6 to 9.6 s, on OpenFn |
+
+**Making a race happen.** A race shows only when two calls land in a short window, and where it falls differs by engine, machine and load: on the laptop of 4.9, eligibility read the opportunity within a second on Conductor and after about 3.5 s on OpenFn, and runs took several times longer while another workload kept the CPU busy. So the timed cases (`eligibility-vs-edit`, `registration-vs-discard`) assume no duration: the officer's call comes 0.15 s after the run is asked for, then 0.3, 0.6 and so on until the workflow comes first, and then at points between the last delay where the officer came first and the first where the workflow did, which is where the window lies. A case stops at its first attempt in the window. The other cases send their requests at the same moment, in rounds: 3, and 10 for `intake-same-person` on OpenFn.
+
+**What a result proves.** A timing test cannot show that a race is gone: with the bug, a case can pass by luck. So each case reports how often it landed in its window, and a timed case that never did ends `INCONCLUSIVE`, not `PASS`, as does `registration-twice` when neither staggered round started the second request while the first was still running. A request with no answer within the 30-second reply deadline fails its case; Conductor's entry names that workflow, so the script waits for it to end before judging what it left, but Lightning's reply names no run, so on OpenFn that attempt is reported as not judged. `intake-same-person` cannot tell. Its race needs two leads to reach the LOS within a few tens of milliseconds, and OpenFn's worker starts simultaneous runs 0.05 to 1.1 s apart, so OpenFn rarely gives it the chance (each round shows how far apart the first two leads arrived). A fix to it is better proved in the LOS's own tests as well.
+
+The script exits 0 when every case passed, 1 when one failed, and 2 when none failed but one never landed in its window. A run took about 2 minutes on Conductor and 12 on OpenFn, whose runs are slower, with another workload keeping the CPU busy. Each run creates new fictitious applicants (CURPs starting with `PRUE`, external IDs `race-<run>-...`), which stay until a reset (5); Fineract is only read. The loan applications `registration-vs-discard` leaves in Fineract belong to discarded opportunities, with external IDs starting with `race-`: reject them in the web app, or reset. `python3 scripts/race_tests.py --check-config` only checks the configuration, as the demo's does.
+
 ## 5. Operating
 
 **Health and logs**: `docker compose ps` and `docker compose logs -f <service>`. The OpenFn jobs' own output (`console.log`) is in Lightning's run view, not in the worker's logs. The Conductor workers' lines are in both: each task's logs in Conductor's UI, and `docker compose logs conductor-<workflow>`.
@@ -651,6 +680,9 @@ This is a local evaluation sandbox. The model below says what protects what toda
 - **Agents can reach each other's runners** on `agents-llm` / `openfn-agents` (where Conductor's assessment worker is too); each runner requires its own token
 - **Conductor's API needs no login inside the sandbox** (`--profile conductor`): on the `conductor` network, the entry, the setup job and every worker can start, stop or change any workflow and claim or answer any task. Only the published port is limited (read-only, and workflows start through the entry with a key). So each worker's credentials are its own, but its workflows are not protected from another worker: one that is compromised can start a registration, or answer a task so that the next one acts on forged data. OpenFn's single worker holds every workflow's credentials at once. Limiting each worker to its own task types would take an authenticating proxy in front of Conductor's API
 - **Conductor's UI needs no login** (`--profile conductor`): Conductor OSS has no authentication. The UI is read-only, but anyone on the host can read every workflow's input and output there, which hold applicants' names, CURPs and phone numbers. Lightning's UI requires a login
+- **Two leads for one person at the same moment can both stay `new`**: intake's duplicate check searches, then creates, and nothing in the LOS keeps the two apart, so neither is set aside as a possible duplicate (4.13, `intake-same-person`)
+- **Eligibility does not see an edit made while it runs**: it moves the opportunity on with the amount, term or CURP it read. Registration checks the currency, amount and term against the loan product again before it writes (`invalid` if they no longer fit), but nothing else does (4.13, `eligibility-vs-edit`)
+- **A discard while registration runs can leave the loan application in Fineract**: registration writes the client and the application to Fineract before the LOS records them, and the LOS then refuses, as the opportunity is discarded. The application waits for approval in Fineract for an opportunity the LOS discarded: reject it there (4.13, `registration-vs-discard`)
 
 ### 7.5 Measured agent reliability
 
