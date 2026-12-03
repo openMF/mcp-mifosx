@@ -68,6 +68,7 @@ REFINE_ROUNDS, REFINE_POINTS = 2, 3  # then rounds of more delays where the outc
 SAME_PERSON_ROUNDS = {"conductor": 3, "openfn": 10}
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 SETTLE_SECONDS = 300  # how long to wait for a run that outlived the reply deadline to end
+ENDED = ("COMPLETED", "FAILED", "TIMED_OUT", "TERMINATED")  # a Conductor workflow's final statuses
 NOT_JUDGED = "no answer within the 30 s reply deadline, and the run's end cannot be established: not judged"
 
 
@@ -147,6 +148,11 @@ class Races(demo.Demo):
         return Run(status, meta.get("state") or answer.get("error"), answer.get("data") or {}, str(meta.get("reason") or ""),
                    meta.get("workflow_id"))
 
+    def timed_workflow(self, name: str, body: dict) -> tuple[Run, float, float]:
+        """A run, with when its request was sent and when it was answered (time.monotonic())."""
+        sent = time.monotonic()
+        return self.workflow(name, body), sent, time.monotonic()
+
     @staticmethod
     def together(calls: list) -> list:
         """Starts every call at the same moment, and returns their results in order."""
@@ -175,7 +181,7 @@ class Races(demo.Demo):
             deadline = time.monotonic() + SETTLE_SECONDS
             while True:
                 status, answer = demo.call("GET", f"{self.ui}/api/workflow/{run.workflow_id}?includeTasks=false")
-                if status == 200 and answer.get("status") not in ("RUNNING", "PAUSED"):
+                if status == 200 and answer.get("status") in ENDED:
                     break
                 if time.monotonic() > deadline:
                     return False
@@ -261,6 +267,9 @@ class Races(demo.Demo):
             runs = self.together([partial(self.workflow, "intake", self.lead(curp, f"{external_id}-{n}", phone), INTAKE_KEY)
                                   for n in range(LEADS)])
             runs_all += runs
+            if not self.settle(runs):
+                self.screen.line(f"round {r}: {NOT_JUDGED}")
+                continue
             found = self.los_ok("GET", f"/opportunities?national_id={curp}&limit=50")["opportunities"]
             left = sum(o["stage"] == "new" for o in found)
             set_aside = sum(o["stage"] == "paused" and o.get("reason_code") == "possible_duplicate" for o in found)
@@ -292,6 +301,9 @@ class Races(demo.Demo):
             lead = self.lead(curp, external_id, phone)
             runs = self.together([partial(self.workflow, "intake", lead, INTAKE_KEY) for _ in range(LEADS)])
             runs_all += runs
+            if not self.settle(runs):
+                self.screen.line(f"round {r}: {NOT_JUDGED}")
+                continue
             found = self.los_ok("GET", f"/opportunities?external_id={external_id}&limit=50")["opportunities"]
             wrong += len(found) != 1
             self.screen.line(f"round {r}: {len(found)} opportunity; replies: {', '.join(map(str, runs))}")
@@ -386,18 +398,20 @@ class Races(demo.Demo):
                 runs = self.together([partial(self.workflow, "registration", body) for _ in range(2)])
             else:
                 # The second once the first has created the client: it then finds the client and goes
-                # on to the document, the loan and the note, which the first is writing too. Only a
-                # round where the client showed while the first was still running counts as staggered.
+                # on to the document, the loan and the note, which the first is writing too. A round
+                # counts as staggered only when the second was sent before the first answered: a run
+                # answers once it has ended, so the two then overlapped.
                 with ThreadPoolExecutor(2) as pool:
-                    first, started = pool.submit(self.workflow, "registration", body), time.monotonic()
+                    first, started = pool.submit(self.timed_workflow, "registration", body), time.monotonic()
                     while not first.done() and not self.fineract_find(f"/clients/external-id/{curp}"):
                         time.sleep(0.05)
-                    running = not first.done()
-                    overlapped += running
-                    when = (f"the second once the first had created the client ({time.monotonic() - started:.1f} s)"
-                            if running else "the second after the first had finished: not a staggered race")
-                    second = pool.submit(self.workflow, "registration", body)
-                    runs = [first.result(), second.result()]
+                    second = pool.submit(self.timed_workflow, "registration", body)
+                    (run1, _, first_answered), (run2, second_sent, _) = first.result(), second.result()
+                runs = [run1, run2]
+                running = second_sent < first_answered
+                overlapped += running
+                when = (f"the second once the first had created the client ({second_sent - started:.1f} s)"
+                        if running else "the second after the first had answered: not a staggered race")
             runs_all += runs
             if not self.settle(runs):
                 self.screen.line(f"{when}: {NOT_JUDGED}")
