@@ -33,7 +33,8 @@ Fineract read only. No vision model or decision agent: the officer records the
 identity check. Every run makes new fictitious applicants (CURPs starting with
 PRUE, external IDs race-<run>-...), which stay until a reset (README 5).
 Exit status: 0 when every case passed, 1 when one failed, 2 when none failed
-but a timed case never landed in its window.
+but one never landed in its window (a timed case, or registration-twice's
+staggered rounds).
 """
 
 import argparse
@@ -66,6 +67,8 @@ REFINE_ROUNDS, REFINE_POINTS = 2, 3  # then rounds of more delays where the outc
 # the race needs two leads within a few tens of milliseconds: rarely there (README 4.13).
 SAME_PERSON_ROUNDS = {"conductor": 3, "openfn": 10}
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+SETTLE_SECONDS = 300  # how long to wait for a run that outlived the reply deadline to end
+NOT_JUDGED = "no answer within the 30 s reply deadline, and the run's end cannot be established: not judged"
 
 
 def placeholder_png() -> bytes:
@@ -84,11 +87,12 @@ PLACEHOLDER = placeholder_png()
 class Run:
     """A workflow run's answer. Both engines answer when the run has finished: 2xx with
     meta.state success, a failed state with its reason, or 504 after the 30 s reply deadline
-    while the run goes on."""
+    while the run goes on. Conductor's entry names the workflow in each; Lightning does not."""
     status: int
     state: str | None
     data: dict
     reason: str
+    workflow_id: str | None = None
 
     @property
     def clean(self) -> bool:
@@ -107,6 +111,10 @@ class Run:
 class Verdict:
     result: str  # PASS, FAIL or INCONCLUSIVE
     summary: str
+
+
+def times(n: int) -> str:
+    return "once" if n == 1 else f"{n} times"
 
 
 def bad_replies(runs: list[Run]) -> str:
@@ -136,7 +144,8 @@ class Races(demo.Demo):
     def workflow(self, name: str, body: dict, key: str = OFFICER_KEY) -> Run:
         status, answer = self.hook(name, body, key)
         meta = answer.get("meta") or {}
-        return Run(status, meta.get("state") or answer.get("error"), answer.get("data") or {}, str(meta.get("reason") or ""))
+        return Run(status, meta.get("state") or answer.get("error"), answer.get("data") or {}, str(meta.get("reason") or ""),
+                   meta.get("workflow_id"))
 
     @staticmethod
     def together(calls: list) -> list:
@@ -152,16 +161,26 @@ class Races(demo.Demo):
     def events(self, opportunity_id: str) -> list[dict]:
         return self.los_ok("GET", f"/opportunities/{opportunity_id}/events")["events"]
 
-    def settle(self, opportunity_id: str, runs: list[Run]) -> None:
-        """A run that outlived the reply deadline goes on: waits until the LOS stops changing."""
-        if all(run.status != 504 for run in runs):
-            return
-        last, quiet, deadline = None, 0, time.monotonic() + 120
-        while quiet < 5 and time.monotonic() < deadline:
-            count = len(self.events(opportunity_id))
-            quiet = quiet + 1 if count == last else 0
-            last = count
-            time.sleep(1)
+    def settle(self, runs: list[Run]) -> bool:
+        """Whether every run has finished, so that what it left can be judged. A run answered once it
+        had finished, unless it outlived the 30 s reply deadline (504) and went on. Conductor's entry
+        names that workflow, whose status Conductor's read-only API gives: waited for, up to
+        SETTLE_SECONDS. Lightning's 504 names no run, so its end cannot be established: False, and
+        the caller reports the attempt as not judged (the 504 is an unclean reply either way)."""
+        for run in runs:
+            if run.status != 504:
+                continue
+            if not run.workflow_id:
+                return False
+            deadline = time.monotonic() + SETTLE_SECONDS
+            while True:
+                status, answer = demo.call("GET", f"{self.ui}/api/workflow/{run.workflow_id}?includeTasks=false")
+                if status == 200 and answer.get("status") not in ("RUNNING", "PAUSED"):
+                    break
+                if time.monotonic() > deadline:
+                    return False
+                time.sleep(1)
+        return True
 
     def fineract_find(self, path: str) -> dict | None:
         """GET from Fineract as the admin, read only; None when it has no such record."""
@@ -296,7 +315,8 @@ class Races(demo.Demo):
                 self.los_ok("PATCH", f"/opportunities/{opportunity_id}", {"requested_amount": OVER_LIMIT})
                 run = pending.result()
             runs.append(run)
-            self.settle(opportunity_id, [run])
+            if not self.settle([run]):
+                return "other", NOT_JUDGED
             final = self.stage(opportunity_id)
             events = self.events(opportunity_id)
             edit = next(i for i, e in enumerate(events) if e["action"] == "updated")
@@ -316,7 +336,7 @@ class Races(demo.Demo):
 
         kinds = self.sweep(attempt)
         landed = f"the edit landed in the window {kinds.count('window')} of {len(kinds)} times"
-        problems = [p for p in (f"eligibility moved it on despite the edit {stale} times" if stale else "", bad_replies(runs),
+        problems = [p for p in (f"eligibility moved it on despite the edit {times(stale)}" if stale else "", bad_replies(runs),
                                 f"unexpected outcomes: {', '.join(other)}" if other else "") if p]
         if problems:
             return Verdict("FAIL", f"{landed}; " + "; ".join(problems))
@@ -330,7 +350,9 @@ class Races(demo.Demo):
             opportunity_id, _, _ = self.qualifying("twice")
             runs = self.together([partial(self.workflow, "eligibility", {"opportunity_id": opportunity_id}) for _ in range(2)])
             runs_all += runs
-            self.settle(opportunity_id, runs)
+            if not self.settle(runs):
+                self.screen.line(f"round {r}: {NOT_JUDGED}")
+                continue
             moves = [e for e in self.events(opportunity_id) if e["actor"] == "eligibility" and e["action"] == "stage"]
             stage = self.stage(opportunity_id)["stage"]
             wrong += len(moves) != 1 or stage != "documents"
@@ -355,7 +377,7 @@ class Races(demo.Demo):
                              for n in notes)}
 
     def registration_twice(self) -> Verdict:
-        wrong, runs_all = 0, []
+        wrong, runs_all, overlapped = 0, [], 0
         for staggered in (False, False, True, True):
             opportunity_id, curp, external_id, document_id = self.qualified("register-twice")
             body = {"opportunity_id": opportunity_id}
@@ -364,17 +386,22 @@ class Races(demo.Demo):
                 runs = self.together([partial(self.workflow, "registration", body) for _ in range(2)])
             else:
                 # The second once the first has created the client: it then finds the client and goes
-                # on to the document, the loan and the note, which the first is writing too
+                # on to the document, the loan and the note, which the first is writing too. Only a
+                # round where the client showed while the first was still running counts as staggered.
                 with ThreadPoolExecutor(2) as pool:
                     first, started = pool.submit(self.workflow, "registration", body), time.monotonic()
                     while not first.done() and not self.fineract_find(f"/clients/external-id/{curp}"):
                         time.sleep(0.05)
+                    running = not first.done()
+                    overlapped += running
                     when = (f"the second once the first had created the client ({time.monotonic() - started:.1f} s)"
-                            if not first.done() else "the second after the first had finished (it never saw the client first)")
+                            if running else "the second after the first had finished: not a staggered race")
                     second = pool.submit(self.workflow, "registration", body)
                     runs = [first.result(), second.result()]
             runs_all += runs
-            self.settle(opportunity_id, runs)
+            if not self.settle(runs):
+                self.screen.line(f"{when}: {NOT_JUDGED}")
+                continue
             stage = self.stage(opportunity_id)["stage"]
             found = self.in_fineract(curp, external_id, document_id)
             once = stage == "registered" and found["client"] and found["loan"] and found["documents"] == 1 and found["notes"] == 1
@@ -387,8 +414,11 @@ class Races(demo.Demo):
                                 if wrong else "", bad_replies(runs_all)) if p]
         if problems:
             return Verdict("FAIL", "; ".join(problems))
-        return Verdict("PASS", "4 rounds (2 at once, 2 the second once the client existed): one of each in Fineract, "
-                               "both replies clean")
+        if not overlapped:
+            return Verdict("INCONCLUSIVE", "at once, one of each in Fineract and both replies clean; but neither staggered "
+                                           "round started the second while the first was still running")
+        return Verdict("PASS", f"4 rounds (2 at once, {overlapped} of 2 with the second started once the first had created "
+                               "the client): one of each in Fineract, both replies clean")
 
     def registration_vs_discard(self) -> Verdict:
         stranded, refused, runs, other = 0, 0, [], []
@@ -399,20 +429,21 @@ class Races(demo.Demo):
             with ThreadPoolExecutor(1) as pool:
                 pending = pool.submit(self.workflow, "registration", {"opportunity_id": opportunity_id})
                 time.sleep(delay)
-                sent = time.time()
                 status, _ = self.los_call("POST", f"/opportunities/{opportunity_id}/stage",
                                           {"stage": "discarded", "reason_code": "not_interested"})
+                answered = time.time()
                 run = pending.result()
             runs.append(run)
-            self.settle(opportunity_id, [run])
+            if not self.settle([run]):
+                return "other", NOT_JUDGED
             stage = self.stage(opportunity_id)["stage"]
             found = self.in_fineract(curp, external_id, document_id)
             registered = next((e for e in self.events(opportunity_id) if e["action"] == "registered"), None)
-            # The discard was refused while registration held the opportunity: registered well after
-            # it was sent (the LOS and this script share the host's clock). Within a few hundred
-            # milliseconds, the LOS only took them in turn, which proves nothing either way.
+            # The discard was refused while registration held the opportunity: the LOS had answered the
+            # discard before it recorded the registration (the LOS and this script share the host's
+            # clock). A refusal answered after that came once the opportunity was registered.
             refused_while_running = (stage == "registered" and status == 409 and registered is not None
-                                     and datetime.datetime.fromisoformat(registered["at"]).timestamp() > sent + 0.3)
+                                     and datetime.datetime.fromisoformat(registered["at"]).timestamp() > answered)
             if stage == "discarded" and (found["client"] or found["loan"]):
                 stranded += 1
                 left = (f"loan application {found['loan']} ({found['loan_status']})" if found["loan"]
@@ -430,7 +461,7 @@ class Races(demo.Demo):
 
         kinds = self.sweep(attempt)
         landed = f"the discard landed in the window {kinds.count('window')} of {len(kinds)} times"
-        problems = [p for p in (f"a client or loan application left in Fineract for a discarded opportunity {stranded} times"
+        problems = [p for p in (f"a client or loan application left in Fineract for a discarded opportunity {times(stranded)}"
                                 if stranded else "", bad_replies(runs),
                                 f"unexpected outcomes: {', '.join(other)}" if other else "") if p]
         if problems:
@@ -465,7 +496,8 @@ CASES = {
 
 
 def case_names(value: str) -> list[str]:
-    names = [name.strip() for name in value.split(",") if name.strip()]
+    # Each case once, in the order given: a case run twice would keep only its last verdict
+    names = list(dict.fromkeys(name.strip() for name in value.split(",") if name.strip()))
     unknown = [name for name in names if name not in CASES]
     if unknown or not names:
         raise argparse.ArgumentTypeError(f"unknown case {', '.join(unknown) or value!r}; the cases: {', '.join(CASES)}")
