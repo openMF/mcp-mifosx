@@ -333,7 +333,14 @@ TOOL_REGISTRY: list[ToolSpec] = [
             ToolParam("client_id", "integer", "Client to receive the loan."),
             ToolParam("principal", "number", "Loan principal amount."),
             ToolParam("months", "integer", "Repayment term in months."),
-            ToolParam("product_id", "integer", "Loan product ID.", required=False, default=1),
+            ToolParam(
+                "product_id",
+                "integer",
+                "Id of one of this tenant's loan products. Fineract requires one, so leave it "
+                "out only to be told the configured ones.",
+                required=False,
+                default=None,
+            ),
         ],
     ),
     ToolSpec(
@@ -345,7 +352,14 @@ TOOL_REGISTRY: list[ToolSpec] = [
             ToolParam("group_id", "integer", "Group to receive the loan."),
             ToolParam("principal", "number", "Loan principal amount."),
             ToolParam("months", "integer", "Repayment term in months."),
-            ToolParam("product_id", "integer", "Loan product ID.", required=False, default=1),
+            ToolParam(
+                "product_id",
+                "integer",
+                "Id of one of this tenant's loan products. Fineract requires one, so leave it "
+                "out only to be told the configured ones.",
+                required=False,
+                default=None,
+            ),
         ],
     ),
     ToolSpec(
@@ -480,7 +494,14 @@ TOOL_REGISTRY: list[ToolSpec] = [
         handler=savings.create_savings_account,
         parameters=[
             ToolParam("client_id", "integer", "Client ID."),
-            ToolParam("product_id", "integer", "Savings product ID.", required=False, default=1),
+            ToolParam(
+                "product_id",
+                "integer",
+                "Id of one of this tenant's savings products. Fineract requires one, so leave it "
+                "out only to be told the configured ones.",
+                required=False,
+                default=None,
+            ),
         ],
     ),
     ToolSpec(

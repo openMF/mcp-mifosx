@@ -68,17 +68,17 @@ Provides 55+ tools across 9 domains for full-lifecycle banking operations agains
 
 ## Step 6: Loan Domain Operations
 
-1. **Create**: `create_loan(client, client_id=42, principal=5000.0, months=12)` — submit a loan application.
+1. **Create**: `create_loan(client, client_id=42, principal=5000.0, months=12, product_id=3)` — submit a loan application. `product_id` must be one of the tenant's loan products: without it nothing is created and the configured products are returned, so ask the user which one applies.
 2. **Approve & Disburse**: `approve_and_disburse_loan(client, loan_id=1)` — two-step approval in a single call.
 3. **Repay**: `make_repayment(client, loan_id=1, amount=500.0)`.
 4. **Inspect**: `get_loan_details`, `get_repayment_schedule`, `get_loan_transactions`, `get_loan_template`.
 5. **Modify**: `update_loan`, `reject_loan`, `undo_loan_approval`, `undo_loan_disbursal`, `delete_loan`.
 6. **Reschedule**: `reschedule_loan(client, loan_id=1, reschedule_from_date="1 October 2026")`.
-7. **Group loans**: `create_group_loan(client, group_id=1, principal=10000.0, months=24)`.
+7. **Group loans**: `create_group_loan(client, group_id=1, principal=10000.0, months=24, product_id=3)`.
 
 ## Step 7: Savings Domain Operations
 
-1. **Create**: `create_savings_account(client, client_id=42)`.
+1. **Create**: `create_savings_account(client, client_id=42, product_id=2)`. As with loans, leave `product_id` out only to be told the configured savings products.
 2. **Approve & Activate**: `approve_and_activate_savings(client, account_id=1)`.
 3. **Transact**: `deposit(client, account_id=1, amount=1000.0)`, `withdraw(client, account_id=1, amount=200.0)`.
 4. **Inspect**: `get_savings_account`, `get_savings_transactions`.
