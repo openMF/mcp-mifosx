@@ -88,11 +88,19 @@ def product_required(client: FineractClient, kind: str) -> dict[str, Any]:
         products = client.get(_PRODUCT_ENDPOINTS[kind])
     except FineractError as exc:
         return safe_result(None, error=f"product_id is required for a new {kind} account, and the {kind} products could not be loaded: {exc}")
+    # FineractClient hands back the raw text when a response is not JSON (an HTML error
+    # page from a proxy, say). That is a failed load, not a tenant without products.
+    if not isinstance(products, list):
+        reason = (
+            f"product_id is required for a new {kind} account, and the {kind} products could "
+            "not be loaded: Fineract did not return a list of products."
+        )
+        return safe_result(None, error=reason)
     options = [
         {"id": p.get("id"), "name": p.get("name")}
         for p in products
         if isinstance(p, dict) and p.get("id") is not None
-    ] if isinstance(products, list) else []
+    ]
     if not options:
         reason = (
             f"product_id is required for a new {kind} account, but no {kind} products are "

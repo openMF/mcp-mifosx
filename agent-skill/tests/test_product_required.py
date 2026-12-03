@@ -106,6 +106,20 @@ def test_products_that_cannot_be_loaded_are_reported(name, call, endpoint, produ
 
 
 @pytest.mark.parametrize("name, call, endpoint, products, key, kind", CASES, ids=IDS)
+def test_a_response_that_is_not_a_list_is_a_failed_load(name, call, endpoint, products, key, kind) -> None:
+    # FineractClient returns the raw text when a response is not JSON, e.g. a proxy's HTML error page
+    client = _client("<html><body>502 Bad Gateway</body></html>")
+
+    result = call(client)
+
+    client.post.assert_not_called()
+    assert result["ok"] is False
+    assert f"the {kind} products could not be loaded" in result["error"]
+    # Telling the user to add a product would send them after a problem they do not have
+    assert "no " + kind + " products are configured" not in result["error"]
+
+
+@pytest.mark.parametrize("name, call, endpoint, products, key, kind", CASES, ids=IDS)
 def test_a_tenant_without_products_is_told_to_add_one(name, call, endpoint, products, key, kind) -> None:
     client = _client([])
 
