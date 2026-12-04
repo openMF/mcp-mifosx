@@ -26,6 +26,7 @@ ACTIONS = {
     "consent": "record consents",
     "opt_out": "record opt-outs",
     "register": "record registrations",
+    "claim": "claim an opportunity for registration and release it",
     "events": "read the audit trail",
     "upload": "upload documents",
     "documents": "list documents",
@@ -69,8 +70,9 @@ CALLERS = {
     # The OpenFn registration workflow: reads a qualified opportunity, its
     # documents and its audit trail (for Credit's note in Fineract), and the
     # identity document's image it attaches to the Fineract client, and records
-    # the Fineract client and loan application it created. Moves no stage itself.
-    "registration": Permissions(frozenset({"read", "documents", "document_content", "events", "register"})),
+    # the Fineract client and loan application it created. Moves no stage itself. It claims
+    # the opportunity before it writes to Fineract, and releases the claim if it stops.
+    "registration": Permissions(frozenset({"read", "documents", "document_content", "events", "register", "claim"})),
     # The OpenFn assessment workflow: reads an opportunity in assessing and records
     # its assessment, whose only move is a reject to paused. Approving is a proposal
     # a person confirms.
@@ -78,8 +80,9 @@ CALLERS = {
         frozenset({"read", "assess"}),
         moves=(frozenset({"assessing"}), frozenset({rules.PAUSED})),
     ),
-    # People on the host (curl, /docs).
-    "officer": Permissions(frozenset(ACTIONS), shared=True),
+    # People on the host (curl, /docs). Not the claim: it belongs to a registration under way,
+    # and one that died expires on its own.
+    "officer": Permissions(frozenset(ACTIONS) - {"claim"}, shared=True),
 }
 
 MIN_TOKEN_LENGTH = 32

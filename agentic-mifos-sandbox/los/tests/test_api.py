@@ -11,6 +11,7 @@ import pytest
 from fastapi.routing import APIRoute
 
 import app
+import store
 
 ANA = {
     "channel": "whatsapp",
@@ -298,10 +299,10 @@ def test_events_of_an_unknown_opportunity_are_404(client):
 def test_every_route_but_health_needs_a_token(client):
     del client.headers["Authorization"]
     calls = [(method, route.path.replace("{opportunity_id}", str(uuid.uuid4())).replace("{document_id}", str(uuid.uuid4()))
-              .replace("{kind}", "bureau"))
+              .replace("{claim_id}", str(uuid.uuid4())).replace("{kind}", "bureau"))
              for route in app.app.routes if isinstance(route, APIRoute) and route.path != "/health"
              for method in route.methods]
-    assert len(calls) == 15
+    assert len(calls) == 17
     for method, path in calls:
         response = client.request(method, path)
         assert response.status_code == 401, (method, path, response.text)
@@ -804,6 +805,165 @@ def test_registration_may_not_move_edit_consent_upload_search_or_check(client, r
         assert response.status_code == 403, (method, url, response.text)
         assert response.json()["detail"].startswith("registration may not ")
     assert opportunity_of(client, opportunity)["stage"] == "documents"
+
+
+# --- Registration's claim, while it writes to Fineract ----------------------------
+
+UNDER_WAY = "registration in Fineract is under way"
+
+
+def claim(client, opportunity, headers):
+    return client.post(f"/opportunities/{opportunity['id']}/registration/claim", headers=headers)
+
+
+def release(client, opportunity, claim_id, headers, reason_code=None):
+    query = f"?reason_code={reason_code}" if reason_code else ""
+    return client.delete(f"/opportunities/{opportunity['id']}/registration/claim/{claim_id}{query}", headers=headers)
+
+
+def expire_claim(opportunity):
+    """The claims of a run that died, once their time is up."""
+    con = store.connect()
+    try:
+        opportunity_id = uuid.UUID(opportunity["id"])
+        con.run("UPDATE opportunity_registration_claims SET claimed_until = now() - interval '1 second'"
+                " WHERE opportunity_id = :id", id=opportunity_id)
+        con.run("UPDATE opportunities SET registration_claimed_until = now() - interval '1 second' WHERE id = :id", id=opportunity_id)
+    finally:
+        con.close()
+
+
+def test_a_claim_refuses_every_move_and_an_edit_of_what_registration_compares(client, registration):
+    opportunity = qualified_opportunity(client)
+    response = claim(client, opportunity, registration)
+    assert response.status_code == 200, response.text
+    claimed = response.json()
+    assert uuid.UUID(claimed["claim_id"])
+    assert claimed["opportunity"]["registration_claimed_until"] == claimed["claimed_until"]
+    for stage, reason in (("discarded", {"reason_code": "not_interested"}), ("paused", {"reason_code": "waiting"}),
+                          ("pre_approved", {})):
+        response = move(client, opportunity, stage, **reason)
+        assert response.status_code == 409, stage
+        assert response.json()["detail"].startswith(UNDER_WAY)
+    for change in ({"national_id": "LOPA800101MDFRRN08"}, {"full_name": "Ana López García"}, {"requested_amount": 16000},
+                   {"currency": "USD"}, {"term_months": 24}):
+        response = client.patch(f"/opportunities/{opportunity['id']}", json=change)
+        assert response.status_code == 409, change
+        assert response.json()["detail"].startswith(UNDER_WAY)
+    assert opportunity_of(client, opportunity)["stage"] == "qualified"
+    claimed_event = [e for e in events(client, opportunity) if e["action"] == "registration_claimed"]
+    assert [(e["actor"], set(e["detail"])) for e in claimed_event] == [("registration", {"until"})]
+
+
+def test_a_claim_leaves_contact_details_consents_opt_out_and_uploads_alone(client, registration):
+    opportunity = qualified_opportunity(client)
+    assert claim(client, opportunity, registration).status_code == 200
+    path = f"/opportunities/{opportunity['id']}"
+    edit = {"email": "ana@example.com", "phone": "+52 55 1234-0000", "productive_use": "Inventory and a fridge"}
+    assert client.patch(path, json=edit).status_code == 200
+    assert client.post(f"{path}/consents/bureau").status_code == 200
+    assert upload(client, opportunity).status_code == 201
+    assert client.post(f"{path}/opt-out").status_code == 200
+
+
+def test_recording_the_registration_clears_the_claim(client, registration):
+    opportunity = qualified_opportunity(client)
+    assert claim(client, opportunity, registration).status_code == 200
+    assert registration_of(client, opportunity, headers=registration).status_code == 200
+    registered = opportunity_of(client, opportunity)
+    assert (registered["stage"], registered["registration_claimed_until"]) == ("registered", None)
+
+
+def test_a_released_claim_frees_the_opportunity(client, registration):
+    opportunity = qualified_opportunity(client)
+    claim_id = claim(client, opportunity, registration).json()["claim_id"]
+    response = release(client, opportunity, claim_id, registration, reason_code="needs_review")
+    assert response.status_code == 200, response.text
+    assert response.json()["registration_claimed_until"] is None
+    released = [e for e in events(client, opportunity) if e["action"] == "registration_released"]
+    assert [e["detail"] for e in released] == [{"reason_code": "needs_review"}]
+    assert move(client, opportunity, "discarded", reason_code="not_interested").status_code == 200
+
+
+def test_each_run_has_its_own_claim_and_releases_only_its_own(client, registration):
+    """Two registrations at once: the one that loses in Fineract releases its claim while the other still writes."""
+    opportunity = qualified_opportunity(client)
+    first = claim(client, opportunity, registration).json()
+    second = claim(client, opportunity, registration).json()
+    assert first["claim_id"] != second["claim_id"]
+    assert release(client, opportunity, second["claim_id"], registration, reason_code="error").status_code == 200
+    held = opportunity_of(client, opportunity)
+    assert held["registration_claimed_until"] == first["claimed_until"]
+    response = move(client, opportunity, "discarded", reason_code="not_interested")
+    assert response.status_code == 409
+    assert response.json()["detail"].startswith(UNDER_WAY)
+    # An unknown claim, or one already released, changes nothing
+    trail = events(client, opportunity)
+    for claim_id in (str(uuid.uuid4()), second["claim_id"]):
+        assert release(client, opportunity, claim_id, registration).status_code == 200
+    assert events(client, opportunity) == trail
+    assert release(client, opportunity, first["claim_id"], registration).status_code == 200
+    assert opportunity_of(client, opportunity)["registration_claimed_until"] is None
+    assert move(client, opportunity, "discarded", reason_code="not_interested").status_code == 200
+
+
+def test_recording_the_registration_ends_every_claim(client, registration):
+    opportunity = qualified_opportunity(client)
+    for _ in range(2):
+        assert claim(client, opportunity, registration).status_code == 200
+    assert registration_of(client, opportunity, headers=registration).status_code == 200
+    con = store.connect()
+    try:
+        left = con.run("SELECT count(*) FROM opportunity_registration_claims WHERE opportunity_id = :id",
+                       id=uuid.UUID(opportunity["id"]))[0][0]
+    finally:
+        con.close()
+    assert (left, opportunity_of(client, opportunity)["registration_claimed_until"]) == (0, None)
+
+
+def test_an_expired_claim_no_longer_holds(client, registration):
+    opportunity = qualified_opportunity(client)
+    assert claim(client, opportunity, registration).status_code == 200
+    expire_claim(opportunity)
+    assert client.patch(f"/opportunities/{opportunity['id']}", json={"term_months": 24}).status_code == 200
+    assert move(client, opportunity, "discarded", reason_code="not_interested").status_code == 200
+
+
+def test_only_a_qualified_opportunity_is_claimed(client, registration):
+    opportunity = create(client, ANA)
+    response = claim(client, opportunity, registration)
+    assert response.status_code == 409
+    assert "only a qualified opportunity" in response.json()["detail"]
+    registered = qualified_opportunity(client)
+    assert registration_of(client, registered, headers=registration).status_code == 200
+    assert claim(client, registered, registration).status_code == 409
+
+
+def test_only_registration_may_claim_or_release(client, registration, intake, eligibility, identity, assessment):
+    opportunity = qualified_opportunity(client)
+    for headers in (None, intake, eligibility, identity, assessment):
+        response = claim(client, opportunity, headers)
+        assert response.status_code == 403, headers
+        assert response.json()["detail"].endswith("may not claim an opportunity for registration and release it")
+    claim_id = claim(client, opportunity, registration).json()["claim_id"]
+    assert release(client, opportunity, claim_id, None).status_code == 403
+    assert opportunity_of(client, opportunity)["registration_claimed_until"] is not None
+
+
+def test_the_claims_are_added_to_a_database_made_before_them(client):
+    """An existing sandbox's LOS database gets the claims' table and column when the LOS starts."""
+    con = store.connect()
+    try:
+        con.run("DROP TABLE opportunity_registration_claims")
+        con.run("ALTER TABLE opportunities DROP COLUMN registration_claimed_until")
+        store.create_schema(con)
+        store.create_schema(con)  # and again, as on every start
+        columns = {row[0] for row in con.run("SELECT column_name FROM information_schema.columns WHERE table_name = 'opportunities'")}
+        tables = {row[0] for row in con.run("SELECT table_name FROM information_schema.tables WHERE table_name LIKE 'opportunit%'")}
+    finally:
+        con.close()
+    assert "registration_claimed_until" in columns
+    assert "opportunity_registration_claims" in tables
 
 
 # --- Assessments ----------------------------------------------------------------

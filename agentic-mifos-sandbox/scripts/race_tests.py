@@ -48,7 +48,7 @@ import sys
 import threading
 import time
 import zlib
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from functools import partial
 
@@ -147,6 +147,11 @@ class Races(demo.Demo):
         meta = answer.get("meta") or {}
         return Run(status, meta.get("state") or answer.get("error"), answer.get("data") or {}, str(meta.get("reason") or ""),
                    meta.get("workflow_id"))
+
+    def timed_after(self, barrier: threading.Barrier, name: str, body: dict) -> tuple[Run, float, float]:
+        """timed_workflow, started at the same moment as the others waiting on `barrier`."""
+        barrier.wait()
+        return self.timed_workflow(name, body)
 
     def timed_workflow(self, name: str, body: dict) -> tuple[Run, float, float]:
         """A run, with when its request was sent and when it was answered (time.monotonic())."""
@@ -484,6 +489,56 @@ class Races(demo.Demo):
             return Verdict("INCONCLUSIVE", f"{landed}: while registration was writing to Fineract")
         return Verdict("PASS", f"{landed}, refused each time")
 
+    def registration_twice_vs_discard(self) -> Verdict:
+        """Two registrations at once, and the officer's discard as soon as the first answers. That one has
+        usually lost the race in Fineract while the other still writes there: the discard must be refused
+        until the other records the registration. The replies are registration-twice's to judge."""
+        stranded, held, other = 0, 0, []
+        for r in range(1, ROUNDS + 1):
+            opportunity_id, curp, external_id, document_id = self.qualified("twice-discard")
+            body, barrier = {"opportunity_id": opportunity_id}, threading.Barrier(2)
+            with ThreadPoolExecutor(2) as pool:
+                pending = [pool.submit(self.timed_after, barrier, "registration", body) for _ in range(2)]
+                done, rest = wait(pending, return_when=FIRST_COMPLETED)
+                first = next(iter(done)).result()[0]
+                status, _ = self.los_call("POST", f"/opportunities/{opportunity_id}/stage",
+                                          {"stage": "discarded", "reason_code": "not_interested"})
+                answered = time.time()
+                runs = [first] + [future.result()[0] for future in rest]
+            if not self.settle(runs):
+                self.screen.line(f"round {r}: {NOT_JUDGED}")
+                continue
+            stage = self.stage(opportunity_id)["stage"]
+            found = self.in_fineract(curp, external_id, document_id)
+            registered = next((e for e in self.events(opportunity_id) if e["action"] == "registered"), None)
+            # Held by the other run: the LOS refused the discard before it recorded the registration (the
+            # LOS and this script share the host's clock); refused after, it was simply registered
+            held_open = (stage == "registered" and status == 409 and registered is not None
+                         and datetime.datetime.fromisoformat(registered["at"]).timestamp() > answered)
+            if stage == "discarded" and (found["client"] or found["loan"]):
+                stranded += 1
+                seen = "IN WINDOW: discarded in the LOS, but " + (
+                    f"loan application {found['loan']} ({found['loan_status']})" if found["loan"] else f"client {found['client']}"
+                ) + " left in Fineract"
+            elif held_open:
+                held += 1
+                seen = "IN WINDOW, refused: the first run had answered, the other still held the opportunity until it registered it"
+            elif stage == "registered":
+                seen = "refused once registered: the first to answer had registered it"
+            elif stage == "discarded":
+                seen = "the discard came first: nothing in Fineract"
+            else:
+                other.append(stage)
+                seen = f"unexpected: {stage}, the discard answered {status}"
+            self.screen.line(f"round {r}: the first answered {first}; {seen}")
+        problems = [p for p in (f"a client or loan application left in Fineract for a discarded opportunity {times(stranded)}"
+                                if stranded else "", f"unexpected outcomes: {', '.join(other)}" if other else "") if p]
+        if problems:
+            return Verdict("FAIL", "; ".join(problems))
+        if not held:
+            return Verdict("INCONCLUSIVE", "no round discarded while one run had answered and the other still wrote")
+        return Verdict("PASS", f"{held} of {ROUNDS} rounds discarded while the other run still wrote, refused each time")
+
 
 # name: (what happens, what passes, the method)
 CASES = {
@@ -506,6 +561,10 @@ CASES = {
                                 ("never a client or loan application in Fineract for an opportunity the LOS discarded;"
                                  " every reply clean"),
                                 Races.registration_vs_discard),
+    "registration-twice-vs-discard": ("registration asked twice at once, and the officer discards once the first answers",
+                                      ("refused while the other run still writes: never a client or loan application in "
+                                       "Fineract for an opportunity the LOS discarded (the replies are registration-twice's)"),
+                                      Races.registration_twice_vs_discard),
 }
 
 
@@ -557,7 +616,7 @@ def main() -> int:
         races.screen.finish()
         print("\n" + races.screen.bold(f"Summary on {engine['name']}:"))
         for name, verdict in verdicts.items():
-            print(f"  {name:<24} {verdict.result:<13} {verdict.summary}")
+            print(f"  {name:<30} {verdict.result:<13} {verdict.summary}")
         results = {verdict.result for verdict in verdicts.values()}
         return 1 if "FAIL" in results else 2 if "INCONCLUSIVE" in results else 0
     except demo.Failed as failure:

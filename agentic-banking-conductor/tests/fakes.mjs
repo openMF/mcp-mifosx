@@ -102,8 +102,9 @@ export async function fakeFineract() {
 
 /** An LOS with opportunities; `state` holds them, their documents, images and events. */
 export async function fakeLos() {
-  const state = { opportunities: [], documents: {}, images: {}, events: {}, registrations: [], checks: [], assessments: [] };
-  const server = await stub(({ method, path, headers, body }) => {
+  const state = { opportunities: [], documents: {}, images: {}, events: {}, registrations: [], checks: [], assessments: [],
+    claims: [], releases: [] };
+  const server = await stub(({ method, path, query, headers, body }) => {
     if (headers.authorization !== `Bearer ${LOS_TOKEN}`) return [401, { detail: "unauthorized" }];
     let m;
     const find = (id) => state.opportunities.find((o) => o.id === id);
@@ -149,10 +150,30 @@ export async function fakeLos() {
       }
       return [201, { assessment: { id: body.id }, opportunity: o }];
     }
+    // Registration's claims, one per run, only of a qualified opportunity; `live` holds those not released
+    if (method === "POST" && (m = /^\/opportunities\/([^/]+)\/registration\/claim$/.exec(path))) {
+      const o = find(m[1]);
+      if (!o) return [404, { detail: "not found" }];
+      if (o.stage !== "qualified") return [409, { detail: `only a qualified opportunity can be registered; this one is ${o.stage}` }];
+      const claim = { claim_id: randomUUID(), claimed_until: "2026-12-03T17:00:00+00:00" };
+      state.claims.push({ id: o.id, claimId: claim.claim_id, live: true });
+      o.registration_claimed_until = claim.claimed_until;
+      return [200, { ...claim, opportunity: { ...o } }];
+    }
+    // A run's release: its own claim only
+    if (method === "DELETE" && (m = /^\/opportunities\/([^/]+)\/registration\/claim\/([^/]+)$/.exec(path))) {
+      const o = find(m[1]);
+      state.releases.push({ id: o.id, claimId: m[2], reasonCode: query.reason_code ?? null });
+      for (const c of state.claims) if (c.claimId === m[2]) c.live = false;
+      if (!state.claims.some((c) => c.id === o.id && c.live)) o.registration_claimed_until = null;
+      return [200, o];
+    }
     if (method === "POST" && (m = /^\/opportunities\/([^/]+)\/registration$/.exec(path))) {
       const o = find(m[1]);
       state.registrations.push({ id: o.id, ...body });
-      Object.assign(o, { stage: "registered", fineract_client_id: body.fineract_client_id, fineract_loan_id: body.fineract_loan_id });
+      Object.assign(o, { stage: "registered", fineract_client_id: body.fineract_client_id, fineract_loan_id: body.fineract_loan_id,
+        registration_claimed_until: null });
+      for (const c of state.claims) if (c.id === o.id) c.live = false;
       return [200, o];
     }
     return [404, { detail: `unexpected ${method} ${path}` }];

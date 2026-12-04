@@ -26,28 +26,51 @@ const sameName = (a, b) => {
   return shorter.length >= 2 && shorter.every((word) => longer.includes(word));
 };
 
+// Releases registration's claim when a run stops before the LOS records it,
+// with the reason. Best effort: a claim that is not released expires.
+async function release(los, opportunityId, claimId, reasonCode) {
+  try {
+    await los.request("DELETE", `/opportunities/${opportunityId}/registration/claim/${claimId}`, { query: { reason_code: reasonCode } });
+  } catch (_) {
+    // It expires on its own (LOS_REGISTRATION_CLAIM_SECONDS)
+  }
+}
+
 // An officer asks for a qualified opportunity to be registered in Fineract:
 // { "opportunity_id": "<id in the LOS>" }. Three tasks, as the OpenFn jobs:
-// this one reads the opportunity, its documents and events from the LOS and
-// checks it; the next creates the client, the loan application and a note in
-// Fineract; the last records the Fineract ids in the LOS. The loan is never
-// approved: that is Credit's, in Fineract. The LOS's registration token may
-// read an opportunity, its documents and events, and register it; nothing else.
+// this one claims the opportunity in the LOS, then reads it, its documents and
+// events and checks it; the next creates the client, the loan application and
+// a note in Fineract; the last records the Fineract ids in the LOS. The loan is
+// never approved: that is Credit's, in Fineract. The LOS's registration token
+// may read an opportunity, its documents and events, claim it and register it;
+// nothing else.
 async function readAndCheck(state, { los }) {
   const id = (state.data || {}).opportunity_id;
   const done = (decision, extra = {}) => ({ result: { decision, opportunityId: id, reasons: [], ...extra } });
   if (typeof id !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
     return done("invalid", { reasons: [{ code: "unknown_opportunity", detail: "opportunity_id must be the id of an opportunity in the LOS" }] });
   }
-  let opportunity;
+  // The claim first: until the LOS records the registration or the claim is
+  // released, the officer can neither move the opportunity nor change what the
+  // registration compares, so nothing it writes in Fineract is left there for
+  // an opportunity the LOS then refuses to register. Everything below reads the
+  // opportunity under the claim. A claim another run holds is taken over.
+  let claimed;
   try {
-    opportunity = (await los.get(`/opportunities/${id}`)).data;
+    claimed = (await los.post(`/opportunities/${id}/registration/claim`)).data;
   } catch (e) {
     if (e.statusCode === 404) return done("invalid", { reasons: [{ code: "unknown_opportunity", detail: `no opportunity ${id}` }] });
-    throw e;
+    if (e.statusCode !== 409) throw e;
+    // Only a qualified opportunity is claimed
+    const now = (await los.get(`/opportunities/${id}`)).data;
+    return done("not_qualified", { externalId: now.external_id, stage: now.stage });
   }
-  const stop = (decision, reasons) => done(decision, { externalId: opportunity.external_id, stage: opportunity.stage, reasons });
-  if (opportunity.stage !== "qualified") return stop("not_qualified", []);
+  const opportunity = claimed.opportunity;
+  const claimId = claimed.claim_id;
+  const stop = async (decision, reasons) => {
+    await release(los, id, claimId, decision);
+    return done(decision, { externalId: opportunity.external_id, stage: opportunity.stage, reasons });
+  };
 
   // What a loan application needs (the eligibility rules checked these,
   // but the opportunity may have been edited since)
@@ -92,7 +115,7 @@ async function readAndCheck(state, { los }) {
   // The document the identity check found valid, for the client's documents:
   // its id only (the next task fetches the image), never the image itself
   return { opportunity, note, document: { id: document.id, contentType: document.content_type, curp: read.curpClave,
-    checkedOn: day(document.checked_at) } };
+    checkedOn: day(document.checked_at) }, claimId };
 }
 
 // The client (external ID: the CURP), its identity document (the CURP image the
@@ -103,9 +126,23 @@ async function readAndCheck(state, { los }) {
 // client, a client with another name, a loan that differs or is another
 // client's, a mobile number another client has) goes to a person
 // (needs_review), and nothing is created or changed in Fineract.
-// Never approves: agent-registration may not (fineract-rbac.json).
-async function registerInFineract(state, { los, fineract }) {
+// Never approves: agent-registration may not (fineract-rbac.json). A run that
+// stops here, or fails, releases the LOS's claim first.
+async function registerInFineract(state, ctx) {
   if (state.result) return state;
+  const { opportunity, claimId } = state;
+  let written;
+  try {
+    written = await writeToFineract(state, ctx);
+  } catch (e) {
+    await release(ctx.los, opportunity.id, claimId, "error");
+    throw e;
+  }
+  if (written.result) await release(ctx.los, opportunity.id, claimId, written.result.decision);
+  return written;
+}
+
+async function writeToFineract(state, { los, fineract }) {
   const cfg = await fineract.settings();
   const { opportunity, note, document } = state;
   // The image, from the LOS, before anything is created in Fineract (as the
@@ -303,10 +340,11 @@ async function registerInFineract(state, { los, fineract }) {
 }
 
 // Moves the opportunity to registered with the Fineract ids, sending the
-// fields the application was made from: the LOS refuses (409) if any changed
-// since the first task read them, and the task fails; asked again, the loan
-// check above sends it to a person. The same ids again change nothing, so a
-// rerun after a lost reply is safe.
+// fields the application was made from, which also ends the claim. Under the
+// claim they cannot have changed; the LOS still refuses (409) if they did (a
+// claim that expired), and the task fails; asked again, the loan check above
+// sends it to a person. The same ids again change nothing, so a rerun after a
+// lost reply is safe.
 async function recordRegistration(state, { los, log }) {
   if (state.result) {
     // The decision and reason codes only: a reason's detail can hold the

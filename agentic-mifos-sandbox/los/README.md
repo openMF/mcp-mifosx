@@ -4,7 +4,7 @@ Keeps commercial opportunities (leads and applicants) from first contact until t
 
 Leads from channels arrive through the OpenFn intake workflow, which checks them (duplicates, a way to contact) and creates them here with its own token, as the actor `intake`. Once a person has moved an opportunity to `qualifying`, the OpenFn eligibility workflow checks it against the Fineract loan product and the applicant's history there, and moves it on to `documents` or pauses it with a reason code, as the actor `eligibility`. In `documents`, the OpenFn identity workflow checks the applicant's CURP constancia, uploaded here, with a vision model, records the result on the document, and moves the opportunity on to `assessing` or pauses it, as the actor `identity`. See the sandbox README, section 3.3.
 
-The LOS has no access to Fineract. Once an opportunity is `qualified`, the OpenFn registration workflow (an officer asks) creates the client in Fineract as `agent-registration`, attaches to it the CURP image the identity check found valid, and submits the loan application, which that user may not approve; then it records their ids here (`POST /opportunities/{id}/registration`). The opportunity's `external_id` becomes the loan's external ID in Fineract, and the CURP the client's.
+The LOS has no access to Fineract. Once an opportunity is `qualified`, the registration workflow (an officer asks) first claims it here, so it cannot change while the workflow writes to Fineract (see Registration's claim); then it creates the client in Fineract as `agent-registration`, attaches to it the CURP image the identity check found valid, and submits the loan application, which that user may not approve; then it records their ids here (`POST /opportunities/{id}/registration`), which ends the claim. The opportunity's `external_id` becomes the loan's external ID in Fineract, and the CURP the client's.
 
 Run it with the sandbox (`docker compose up -d`); the API and its docs are at http://localhost:8090/docs.
 
@@ -19,6 +19,22 @@ new · contacting · qualifying · documents · assessing · pre_approved · qua
 - An opportunity moves between the stages from `new` to `qualified` in either direction; whether it should is for the eligibility rules to decide. Every move is recorded.
 - `paused` and `discarded` need a `reason_code` (a lowercase name such as `not_interested`, `no_response`, `duplicate`). Resuming clears the reason.
 - `registered` comes only from `qualified`, through the registration endpoint, with both Fineract ids. `registered` and `discarded` are final: no more moves, edits or consents.
+- While registration holds its claim, no move is allowed, by anyone (see Registration's claim).
+
+## Registration's claim
+
+The registration workflow writes the client, its document, the loan application and a note to Fineract before it records them here, and the LOS refuses that record if the opportunity has moved or its CURP, name, amount, currency or term changed meanwhile. So the workflow first claims the opportunity (`POST /opportunities/{id}/registration/claim`, the `registration` token only): until it records the registration, releases the claim, or the claim expires, the LOS refuses (`409`) every stage move, a discard included, and every edit of those five fields, naming when the claim ends:
+
+```json
+{"detail": "registration in Fineract is under way: the opportunity cannot change until 16:52:10 UTC, or until the registration finishes"}
+```
+
+- Only a `qualified` opportunity is claimed (`409` otherwise). The workflow claims first and reads the opportunity under its claim, so what it checks is what it writes
+- Each run has its own claim, and the opportunity is held while any is live: two registrations asked at once each claim it, and recording the registration ends every claim
+- A run that stops before recording (`needs_review`, `invalid`, `identity_not_checked`) or fails releases its own claim (`DELETE /opportunities/{id}/registration/claim/{claim_id}?reason_code=`), never another run's: a run that lost a race to another cannot free the opportunity while the other still writes
+- A claim lasts `LOS_REGISTRATION_CLAIM_SECONDS` (900 by default, longer than a registration run may take), so a run that died holds the opportunity no longer than that; a registration asked again and recorded ends it at once
+- Opt-out, consents, uploads and edits of the phone, email or productive use stay allowed: none of them makes the LOS refuse the registration
+- `registration_claimed_until` on the opportunity is when the latest live claim ends (a time past is a claim that expired). The events `registration_claimed` (with its end) and `registration_released` (with the reason code) record each one
 
 ## Consent and opt-out
 
@@ -37,7 +53,9 @@ Consent is the client's act. Bureau, SAT and contact consent are recorded by `PO
 | `POST /opportunities/{id}/stage` | `{stage, reason_code, reason_note}` |
 | `POST /opportunities/{id}/consents/{kind}` | Record a consent |
 | `POST /opportunities/{id}/opt-out` | Stop contact |
-| `POST /opportunities/{id}/registration` | `{fineract_client_id, fineract_loan_id, compared}`: with `compared` (the CURP, name, amount, currency and term the loan application was made from), refused (`409`) if any changed since |
+| `POST /opportunities/{id}/registration/claim` | Claim a `qualified` opportunity before writing to Fineract: `{claim_id, claimed_until, opportunity}` (see Registration's claim) |
+| `DELETE /opportunities/{id}/registration/claim/{claim_id}?reason_code=` | Release that claim, when the registration stopped |
+| `POST /opportunities/{id}/registration` | `{fineract_client_id, fineract_loan_id, compared}`: with `compared` (the CURP, name, amount, currency and term the loan application was made from), refused (`409`) if any changed since; ends the claim |
 | `POST /opportunities/{id}/documents/{kind}` | Upload a document: the image is the body (see Documents) |
 | `GET /opportunities/{id}/documents` | Its documents, newest first, without the images |
 | `GET /opportunities/{id}/documents/{document_id}/content` | A document's image |
@@ -73,9 +91,9 @@ Each caller has its own token, `LOS_<CALLER>_TOKEN` in the sandbox's `.env` (mad
 | `intake` | `LOS_INTAKE_TOKEN`, in the OpenFn credential `los` | Search, create, and move a lead from `new` to `paused` or `discarded` (a possible duplicate, no way to contact) |
 | `eligibility` | `LOS_ELIGIBILITY_TOKEN`, in the OpenFn credential `los-eligibility` | Read one opportunity, and move it from `qualifying` to `documents` or `paused` |
 | `identity` | `LOS_IDENTITY_TOKEN`, in the OpenFn credential `los-identity` | Read an opportunity, list its documents and read their images, record a check, and move it from `documents` to `assessing` or `paused` |
-| `registration` | `LOS_REGISTRATION_TOKEN`, in the OpenFn credential `los-registration` | Read an opportunity, list its documents and read their images, read its audit trail, and register a `qualified` one |
+| `registration` | `LOS_REGISTRATION_TOKEN`, in the OpenFn credential `los-registration` | Read an opportunity, list its documents and read their images, read its audit trail, claim a `qualified` one and release the claim, and register it |
 | `assessment` | `LOS_ASSESSMENT_TOKEN`, in the OpenFn credential `los-assessment` | Read an opportunity and record its assessment, whose only move is from `assessing` to `paused` |
-| `officer` | `LOS_OFFICER_TOKEN`, for people (curl, the **Authorize** button at `/docs`) | Everything, including uploading documents |
+| `officer` | `LOS_OFFICER_TOKEN`, for people (curl, the **Authorize** button at `/docs`) | Everything but registration's claim, including uploading documents |
 
 - No token, or one the LOS does not know: `401`. A token that does not allow the call: `403`, and nothing is changed.
 - `/health`, `/docs` and `/openapi.json` need no token; they hold no opportunity data.
