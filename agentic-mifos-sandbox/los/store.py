@@ -338,7 +338,9 @@ def claim_registration(con, opportunity_id, seconds: int, actor: str) -> tuple[u
         row = _locked(con, opportunity_id)
         rules.check_open(row["stage"])
         rules.check_registration(row["stage"])
-        until = _now(con) + datetime.timedelta(seconds=seconds)
+        # From the clock once the row is locked, not the transaction's start (now()): a wait for the
+        # lock must not shorten the claim
+        until = con.run("SELECT clock_timestamp()")[0][0] + datetime.timedelta(seconds=seconds)
         con.run("INSERT INTO opportunity_registration_claims (id, opportunity_id, claimed_until) VALUES (:id, :opportunity_id, :until)",
                 id=claim_id, opportunity_id=opportunity_id, until=until)
         row = _set(con, opportunity_id, {"registration_claimed_until": _latest_claim(con, opportunity_id)})

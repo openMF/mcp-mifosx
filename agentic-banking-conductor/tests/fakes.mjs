@@ -103,9 +103,11 @@ export async function fakeFineract() {
 /** An LOS with opportunities; `state` holds them, their documents, images and events. */
 export async function fakeLos() {
   const state = { opportunities: [], documents: {}, images: {}, events: {}, registrations: [], checks: [], assessments: [],
-    claims: [], releases: [] };
+    claims: [], releases: [], fail: new Set() };
   const server = await stub(({ method, path, query, headers, body }) => {
     if (headers.authorization !== `Bearer ${LOS_TOKEN}`) return [401, { detail: "unauthorized" }];
+    // A call a test makes fail ("GET /opportunities/<id>/events")
+    if (state.fail.has(`${method} ${path}`)) return [500, { detail: "failing on purpose" }];
     let m;
     const find = (id) => state.opportunities.find((o) => o.id === id);
     if (method === "GET" && (m = /^\/opportunities\/([^/]+)$/.exec(path))) {

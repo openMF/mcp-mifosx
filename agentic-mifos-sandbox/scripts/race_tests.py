@@ -499,21 +499,23 @@ class Races(demo.Demo):
             body, barrier = {"opportunity_id": opportunity_id}, threading.Barrier(2)
             with ThreadPoolExecutor(2) as pool:
                 pending = [pool.submit(self.timed_after, barrier, "registration", body) for _ in range(2)]
-                done, rest = wait(pending, return_when=FIRST_COMPLETED)
+                done, _ = wait(pending, return_when=FIRST_COMPLETED)
                 first = next(iter(done)).result()[0]
                 status, _ = self.los_call("POST", f"/opportunities/{opportunity_id}/stage",
                                           {"stage": "discarded", "reason_code": "not_interested"})
                 answered = time.time()
-                runs = [first] + [future.result()[0] for future in rest]
+                # Every reply, also one that came at the same moment as `first`
+                runs = [future.result()[0] for future in pending]
             if not self.settle(runs):
                 self.screen.line(f"round {r}: {NOT_JUDGED}")
                 continue
             stage = self.stage(opportunity_id)["stage"]
             found = self.in_fineract(curp, external_id, document_id)
             registered = next((e for e in self.events(opportunity_id) if e["action"] == "registered"), None)
-            # Held by the other run: the LOS refused the discard before it recorded the registration (the
-            # LOS and this script share the host's clock); refused after, it was simply registered
-            held_open = (stage == "registered" and status == 409 and registered is not None
+            # Held by the other run: the first had ended (a 504 is a run still going) and the LOS refused the
+            # discard before it recorded the registration (the LOS and this script share the host's clock);
+            # refused after that, the opportunity was simply registered
+            held_open = (first.status != 504 and stage == "registered" and status == 409 and registered is not None
                          and datetime.datetime.fromisoformat(registered["at"]).timestamp() > answered)
             if stage == "discarded" and (found["client"] or found["loan"]):
                 stranded += 1

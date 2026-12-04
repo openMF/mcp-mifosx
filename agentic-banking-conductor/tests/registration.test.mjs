@@ -27,6 +27,7 @@ beforeEach(() => {
   los.state.registrations.length = 0;
   los.state.claims.length = 0;
   los.state.releases.length = 0;
+  los.state.fail.clear();
   los.requests.length = 0;
   Object.assign(fineract.state, { products: [product()], clients: [], loans: [], documents: {}, notes: {}, uploads: [] });
   fineract.requests.length = 0;
@@ -258,6 +259,26 @@ test("asked again after a run that stopped half way: the client, document, loan 
   assert.equal(created().length, posts, "nothing created twice");
   assert.deepEqual([fineract.state.clients.length, fineract.state.uploads.length, fineract.state.loans.length,
     fineract.state.notes[result.loanId].length], [1, 1, 1, 1]);
+});
+
+test("a read or the recording that fails under the claim releases it, then fails the task", async () => {
+  const ctx = { los: bearerClient(los.url, LOS_TOKEN), fineract: fineractClient(fineract.base, FINERACT_USER), log: () => {} };
+  // The events, read after the claim
+  const reading = qualified().o;
+  los.state.fail.add(`GET /opportunities/${reading.id}/events`);
+  await assert.rejects(tasks.registration_read_and_check({ data: { opportunity_id: reading.id } }, ctx), /answered 500/);
+  assert.deepEqual(los.state.releases.map((r) => [r.id, r.reasonCode]), [[reading.id, "error"]]);
+  assert.equal(fineract.requests.length, 0, "nothing written");
+
+  // The recording in the LOS, after Fineract: the claim went on to the last task
+  const recording = qualified().o;
+  los.state.fail.add(`POST /opportunities/${recording.id}/registration`);
+  const checked = await tasks.registration_read_and_check({ data: { opportunity_id: recording.id } }, ctx);
+  const written = await tasks.registration_register_in_fineract(checked, ctx);
+  assert.equal(written.claimId, checked.claimId);
+  await assert.rejects(tasks.registration_record_registration(written, ctx), /answered 500/);
+  assert.deepEqual(los.state.releases.at(-1), { id: recording.id, claimId: checked.claimId, reasonCode: "error" });
+  assert.ok(!los.state.claims.some((c) => c.live), "no claim left");
 });
 
 test("invalid opportunity ids", async () => {

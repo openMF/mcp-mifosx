@@ -1684,60 +1684,70 @@ workflows:
               }
               return done(decision, { externalId: opportunity.external_id, stage: opportunity.stage, reasons });
             };
+            // A read that fails under the claim releases it, then fails the run
+            try {
 
-            // What a loan application needs (the eligibility rules checked these,
-            // but the opportunity may have been edited since)
-            const missing = ['full_name', 'national_id', 'requested_amount', 'currency', 'term_months']
-              .filter(key => opportunity[key] === null || opportunity[key] === undefined);
-            if (missing.length) {
-              return stop('invalid', missing.map(key => ({ code: 'missing', detail: `${key} is missing` })));
-            }
+              // What a loan application needs (the eligibility rules checked these,
+              // but the opportunity may have been edited since)
+              const missing = ['full_name', 'national_id', 'requested_amount', 'currency', 'term_months']
+                .filter(key => opportunity[key] === null || opportunity[key] === undefined);
+              if (missing.length) {
+                return stop('invalid', missing.map(key => ({ code: 'missing', detail: `${key} is missing` })));
+              }
 
-            // The client's external ID is the CURP: only one the identity check
-            // found valid on the opportunity's newest CURP document
-            const [document] = (await get(`/opportunities/${id}/documents`)(state)).data.documents.filter(d => d.kind === 'curp');
-            if (!document || document.check_result !== 'valid') {
-              return stop('identity_not_checked', [{ code: 'identity_not_checked',
-                detail: document ? `the newest CURP document is ${document.check_result || 'not checked'}` : 'no CURP document' }]);
-            }
-            const read = document.extracted || {};
-            if (read.curpClave !== opportunity.national_id) {
-              return stop('identity_not_checked', [{ code: 'identity_not_checked', detail: 'the CURP changed since the document was checked' }]);
-            }
-            // The LOS keeps a document valid when the name is edited afterwards.
-            // Two names are the same as the identity check compares them: accents,
-            // case, punctuation and word order aside, every word of the shorter is
-            // in the longer (a second surname may be missing), with at least two words.
-            const nameWords = s => (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '')
-              .toUpperCase().replace(/[^A-Z ]/g, ' ').split(/\s+/).filter(Boolean);
-            const sameName = (a, b) => {
-              const [shorter, longer] = [nameWords(a), nameWords(b)].sort((x, y) => x.length - y.length);
-              return shorter.length >= 2 && shorter.every(word => longer.includes(word));
-            };
-            if (!sameName(read.fullName, opportunity.full_name)) {
-              return stop('identity_not_checked', [{ code: 'identity_not_checked', detail: 'the name changed since the document was checked' }]);
-            }
+              // The client's external ID is the CURP: only one the identity check
+              // found valid on the opportunity's newest CURP document
+              const [document] = (await get(`/opportunities/${id}/documents`)(state)).data.documents.filter(d => d.kind === 'curp');
+              if (!document || document.check_result !== 'valid') {
+                return stop('identity_not_checked', [{ code: 'identity_not_checked',
+                  detail: document ? `the newest CURP document is ${document.check_result || 'not checked'}` : 'no CURP document' }]);
+              }
+              const read = document.extracted || {};
+              if (read.curpClave !== opportunity.national_id) {
+                return stop('identity_not_checked', [{ code: 'identity_not_checked', detail: 'the CURP changed since the document was checked' }]);
+              }
+              // The LOS keeps a document valid when the name is edited afterwards.
+              // Two names are the same as the identity check compares them: accents,
+              // case, punctuation and word order aside, every word of the shorter is
+              // in the longer (a second surname may be missing), with at least two words.
+              const nameWords = s => (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '')
+                .toUpperCase().replace(/[^A-Z ]/g, ' ').split(/\s+/).filter(Boolean);
+              const sameName = (a, b) => {
+                const [shorter, longer] = [nameWords(a), nameWords(b)].sort((x, y) => x.length - y.length);
+                return shorter.length >= 2 && shorter.every(word => longer.includes(word));
+              };
+              if (!sameName(read.fullName, opportunity.full_name)) {
+                return stop('identity_not_checked', [{ code: 'identity_not_checked', detail: 'the name changed since the document was checked' }]);
+              }
 
-            // A note for Credit, from the LOS
-            const events = (await get(`/opportunities/${id}/events`)(state)).data.events;
-            const day = at => String(at).slice(0, 10);
-            const last = match => [...events].reverse().find(match);
-            const eligibility = last(e => e.actor === 'eligibility' && e.action === 'stage');
-            const qualified = last(e => e.action === 'stage' && e.to_stage === 'qualified');
-            const consent = kind => (opportunity[`${kind}_consent_at`] ? day(opportunity[`${kind}_consent_at`]) : 'none');
-            const note = [
-              `Registered from the LOS: opportunity ${opportunity.external_id} (channel ${opportunity.channel})`,
-              `Requested: ${opportunity.requested_amount} ${opportunity.currency} over ${opportunity.term_months} months, productive use: ${opportunity.productive_use || 'not given'}`,
-              `Eligibility: ${eligibility ? `moved to ${eligibility.to_stage} on ${day(eligibility.at)} (eligibility)` : 'not checked by the eligibility workflow'}`,
-              `Identity: CURP ${read.curpClave} checked valid on ${day(document.checked_at)} (name ${read.fullName}, issued ${read.issueDate})`,
-              `Qualified by: ${qualified ? `${qualified.actor} on ${day(qualified.at)}` : 'unknown'}`,
-              `Consents: bureau ${consent('bureau')}, SAT ${consent('sat')}, contact ${consent('contact')}`,
-              `Identity document: attached to the client (LOS document ${document.id})`
-            ].join('\n');
-            // The image the identity check found valid, for the client's documents
-            const image = (await get(`/opportunities/${id}/documents/${document.id}/content`, { parseAs: 'base64' })(state)).data;
-            return { opportunity, note, document: { id: document.id, contentType: document.content_type, curp: read.curpClave,
-              checkedOn: day(document.checked_at), image }, claimId };
+              // A note for Credit, from the LOS
+              const events = (await get(`/opportunities/${id}/events`)(state)).data.events;
+              const day = at => String(at).slice(0, 10);
+              const last = match => [...events].reverse().find(match);
+              const eligibility = last(e => e.actor === 'eligibility' && e.action === 'stage');
+              const qualified = last(e => e.action === 'stage' && e.to_stage === 'qualified');
+              const consent = kind => (opportunity[`${kind}_consent_at`] ? day(opportunity[`${kind}_consent_at`]) : 'none');
+              const note = [
+                `Registered from the LOS: opportunity ${opportunity.external_id} (channel ${opportunity.channel})`,
+                `Requested: ${opportunity.requested_amount} ${opportunity.currency} over ${opportunity.term_months} months, productive use: ${opportunity.productive_use || 'not given'}`,
+                `Eligibility: ${eligibility ? `moved to ${eligibility.to_stage} on ${day(eligibility.at)} (eligibility)` : 'not checked by the eligibility workflow'}`,
+                `Identity: CURP ${read.curpClave} checked valid on ${day(document.checked_at)} (name ${read.fullName}, issued ${read.issueDate})`,
+                `Qualified by: ${qualified ? `${qualified.actor} on ${day(qualified.at)}` : 'unknown'}`,
+                `Consents: bureau ${consent('bureau')}, SAT ${consent('sat')}, contact ${consent('contact')}`,
+                `Identity document: attached to the client (LOS document ${document.id})`
+              ].join('\n');
+              // The image the identity check found valid, for the client's documents
+              const image = (await get(`/opportunities/${id}/documents/${document.id}/content`, { parseAs: 'base64' })(state)).data;
+              return { opportunity, note, document: { id: document.id, contentType: document.content_type, curp: read.curpClave,
+                checkedOn: day(document.checked_at), image }, claimId };
+            } catch (e) {
+              try {
+                await del(`/opportunities/${id}/registration/claim/${claimId}`, { query: { reason_code: 'error' } })(state);
+              } catch (_) {
+                // It expires on its own
+              }
+              throw e;
+            }
           });
 
       register-in-fineract:
@@ -1964,7 +1974,7 @@ workflows:
               if (!notes.some(n => String(n.note || '').startsWith(marker))) {
                 await post(`/loans/${loanId}/notes`, { note }, opts)(state);
               }
-              return { opportunity, clientId, loanId };
+              return { opportunity, clientId, loanId, claimId: state.claimId };
             } catch (e) {
               return { failed: (e && e.message) || String(e), opportunity: state.opportunity, claimId: state.claimId };
             }
@@ -2004,11 +2014,19 @@ workflows:
                 (state.result.reasons || []).map(r => r.code).join(',') || '-');
               return state.result;
             }
-            const { opportunity, clientId, loanId } = state;
+            const { opportunity, clientId, loanId, claimId } = state;
             const compared = {};
             for (const key of ['national_id', 'full_name', 'requested_amount', 'currency', 'term_months']) compared[key] = opportunity[key];
-            const registered = (await post(`/opportunities/${opportunity.id}/registration`,
-              { fineract_client_id: clientId, fineract_loan_id: loanId, compared })(state)).data;
+            let registered;
+            try {
+              registered = (await post(`/opportunities/${opportunity.id}/registration`,
+                { fineract_client_id: clientId, fineract_loan_id: loanId, compared })(state)).data;
+            } catch (e) {
+              // Not recorded: this run's claim is released (a registration recorded after all
+              // has ended every claim, so the release then changes nothing)
+              await release(opportunity.id, claimId, 'error');
+              throw e;
+            }
             console.log('registration', opportunity.external_id, 'client', clientId, 'loan', loanId);
             return { decision: 'registered', opportunityId: opportunity.id, externalId: opportunity.external_id,
               stage: registered.stage, clientId, loanId, reasons: [] };

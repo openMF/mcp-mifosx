@@ -65,6 +65,17 @@ async function readAndCheck(state, { los }) {
     const now = (await los.get(`/opportunities/${id}`)).data;
     return done("not_qualified", { externalId: now.external_id, stage: now.stage });
   }
+  // A read that fails under the claim releases it, then fails the task
+  try {
+    return await checkUnderClaim(los, id, claimed, done);
+  } catch (e) {
+    await release(los, id, claimed.claim_id, "error");
+    throw e;
+  }
+}
+
+// readAndCheck's checks, under the claim: a stop releases it, with its decision.
+async function checkUnderClaim(los, id, claimed, done) {
   const opportunity = claimed.opportunity;
   const claimId = claimed.claim_id;
   const stop = async (decision, reasons) => {
@@ -138,8 +149,12 @@ async function registerInFineract(state, ctx) {
     await release(ctx.los, opportunity.id, claimId, "error");
     throw e;
   }
-  if (written.result) await release(ctx.los, opportunity.id, claimId, written.result.decision);
-  return written;
+  if (written.result) {
+    await release(ctx.los, opportunity.id, claimId, written.result.decision);
+    return written;
+  }
+  // The claim goes on to the last task, which releases it if recording fails
+  return { ...written, claimId };
 }
 
 async function writeToFineract(state, { los, fineract }) {
@@ -352,11 +367,19 @@ async function recordRegistration(state, { los, log }) {
     log("registration", state.result.decision, (state.result.reasons || []).map((r) => r.code).join(",") || "-");
     return state.result;
   }
-  const { opportunity, clientId, loanId } = state;
+  const { opportunity, clientId, loanId, claimId } = state;
   const compared = {};
   for (const key of ["national_id", "full_name", "requested_amount", "currency", "term_months"]) compared[key] = opportunity[key];
-  const registered = (await los.post(`/opportunities/${opportunity.id}/registration`,
-    { fineract_client_id: clientId, fineract_loan_id: loanId, compared })).data;
+  let registered;
+  try {
+    registered = (await los.post(`/opportunities/${opportunity.id}/registration`,
+      { fineract_client_id: clientId, fineract_loan_id: loanId, compared })).data;
+  } catch (e) {
+    // Not recorded: this run's claim is released (a registration recorded after all
+    // has ended every claim, so the release then changes nothing)
+    await release(los, opportunity.id, claimId, "error");
+    throw e;
+  }
   log("registration", opportunity.external_id, "client", clientId, "loan", loanId);
   return { decision: "registered", opportunityId: opportunity.id, externalId: opportunity.external_id,
     stage: registered.stage, clientId, loanId, reasons: [] };

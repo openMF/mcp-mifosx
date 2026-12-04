@@ -3,8 +3,11 @@
 """API tests against a real Postgres database (see conftest.py)."""
 
 import base64
+import datetime
 import hashlib
 import json
+import threading
+import time
 import uuid
 
 import pytest
@@ -919,6 +922,31 @@ def test_recording_the_registration_ends_every_claim(client, registration):
     finally:
         con.close()
     assert (left, opportunity_of(client, opportunity)["registration_claimed_until"]) == (0, None)
+
+
+def test_a_claim_lasts_its_time_from_when_it_gets_the_opportunity(client):
+    """A claim that waits for the opportunity's lock is not shortened by the wait."""
+    opportunity = qualified_opportunity(client)
+    opportunity_id = uuid.UUID(opportunity["id"])
+    blocker = store.connect()
+    blocker.run("START TRANSACTION")
+    blocker.run("SELECT 1 FROM opportunities WHERE id = :id FOR UPDATE", id=opportunity_id)
+    claimed = {}
+
+    def claim_it():
+        con = store.connect()
+        try:
+            claimed["opportunity"] = store.claim_registration(con, opportunity_id, 2, "registration")[1]
+        finally:
+            con.close()
+    waiting = threading.Thread(target=claim_it)
+    waiting.start()
+    time.sleep(1.5)
+    unlocked = blocker.run("SELECT clock_timestamp()")[0][0]
+    blocker.run("COMMIT")
+    blocker.close()
+    waiting.join()
+    assert claimed["opportunity"]["registration_claimed_until"] - unlocked >= datetime.timedelta(seconds=1.9)
 
 
 def test_an_expired_claim_no_longer_holds(client, registration):
