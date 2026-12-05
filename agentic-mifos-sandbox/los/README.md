@@ -31,7 +31,8 @@ The registration workflow writes the client, its document, the loan application 
 
 - Only a `qualified` opportunity is claimed (`409` otherwise). The workflow claims first and reads the opportunity under its claim, so what it checks is what it writes
 - Each run has its own claim, and the opportunity is held while any is live: two registrations asked at once each claim it, and recording the registration ends every claim
-- A run that stops before recording (`needs_review`, `invalid`, `identity_not_checked`) or fails releases its own claim (`DELETE /opportunities/{id}/registration/claim/{claim_id}?reason_code=`), never another run's: a run that lost a race to another cannot free the opportunity while the other still writes
+- A run that stops before recording (`needs_review`, `invalid`, `identity_not_checked`), or fails before a loan application can exist in Fineract, releases its own claim (`DELETE /opportunities/{id}/registration/claim/{claim_id}?reason_code=`), never another run's: a run that lost a race to another cannot free the opportunity while the other still writes
+- A run that fails once the loan application may exist (it was found, or its request was sent), including one whose record here fails, keeps its claim: the opportunity cannot be discarded with the loan pending in Fineract, and a registration asked again reuses the loan and records it
 - A claim lasts `LOS_REGISTRATION_CLAIM_SECONDS` (900 by default, longer than a registration run may take), so a run that died holds the opportunity no longer than that; a registration asked again and recorded ends it at once
 - Opt-out, consents, uploads and edits of the phone, email or productive use stay allowed: none of them makes the LOS refuse the registration
 - `registration_claimed_until` on the opportunity is when the latest live claim ends (a time past is a claim that expired). The events `registration_claimed` (with its end) and `registration_released` (with the reason code) record each one
@@ -54,7 +55,7 @@ Consent is the client's act. Bureau, SAT and contact consent are recorded by `PO
 | `POST /opportunities/{id}/consents/{kind}` | Record a consent |
 | `POST /opportunities/{id}/opt-out` | Stop contact |
 | `POST /opportunities/{id}/registration/claim` | Claim a `qualified` opportunity before writing to Fineract: `{claim_id, claimed_until, opportunity}` (see Registration's claim) |
-| `DELETE /opportunities/{id}/registration/claim/{claim_id}?reason_code=` | Release that claim, when the registration stopped |
+| `DELETE /opportunities/{id}/registration/claim/{claim_id}?reason_code=` | Release that claim, when the registration stopped, or failed before a loan application could exist |
 | `POST /opportunities/{id}/registration` | `{fineract_client_id, fineract_loan_id, compared}`: with `compared` (the CURP, name, amount, currency and term the loan application was made from), refused (`409`) if any changed since; ends the claim |
 | `POST /opportunities/{id}/documents/{kind}` | Upload a document: the image is the body (see Documents) |
 | `GET /opportunities/{id}/documents` | Its documents, newest first, without the images |

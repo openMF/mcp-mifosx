@@ -1767,12 +1767,17 @@ workflows:
           // Never approves: agent-registration may not (fineract-rbac.json).
           // This job has Fineract's credential only, so the LOS's claim is released by
           // the last job, which has the LOS's: a stop keeps the claim's id beside its
-          // result, and an error is kept in `failed`, for that job to release the claim
-          // and then fail the run with it.
+          // result, and an error is kept in `failed`, for that job to fail the run with
+          // it. That job releases the claim after an error only while no loan
+          // application can exist for the opportunity (`loanMayExist`): once one may (it
+          // was found, or its request was sent), the claim stays until it expires, so
+          // the opportunity cannot be discarded with the loan pending in Fineract. A
+          // rerun meanwhile reuses the loan and records it.
           // Uses the "fineract-registration" credential (raw JSON):
           //   { baseUrl, username, password, tenantId, productId, officeId, tls }
           fn(async state => {
             if (state.result) return state;
+            let loanMayExist = false;
             try {
               const cfg = state.configuration || {};
               const { opportunity, note, document } = state;
@@ -1942,6 +1947,7 @@ workflows:
 
               // The loan application: the one checked above, or a new one
               let loanId;
+              loanMayExist = true;
               if (loan) {
                 loanId = loan.id;
               } else {
@@ -1974,9 +1980,10 @@ workflows:
               if (!notes.some(n => String(n.note || '').startsWith(marker))) {
                 await post(`/loans/${loanId}/notes`, { note }, opts)(state);
               }
-              return { opportunity, clientId, loanId, claimId: state.claimId };
+              return { opportunity, clientId, loanId };
             } catch (e) {
-              return { failed: (e && e.message) || String(e), opportunity: state.opportunity, claimId: state.claimId };
+              return { failed: (e && e.message) || String(e), opportunity: state.opportunity, claimId: state.claimId,
+                loanMayExist };
             }
           });
 
@@ -1991,8 +1998,11 @@ workflows:
           // claim they cannot have changed; the LOS still refuses (409) if they did (a
           // claim that expired), and the run fails; asked again, the loan check above
           // sends it to a person. The same ids again change nothing, so a rerun after
-          // a lost reply is safe. When the second job stopped or failed, this one
-          // releases the claim for it (the first job releases its own).
+          // a lost reply is safe. A recording that fails keeps the claim: the loan is
+          // in Fineract, so the opportunity must not move until a rerun records it, or
+          // the claim expires. When the second job stopped, or failed before any loan
+          // could exist, this one releases the claim for it (the first job releases
+          // its own).
           // Uses the "los-registration" credential, like the first job.
           fn(async state => {
             const release = async (opportunityId, claimId, reasonCode) => {
@@ -2003,7 +2013,7 @@ workflows:
               }
             };
             if (state.failed) {
-              await release(state.opportunity.id, state.claimId, 'error');
+              if (!state.loanMayExist) await release(state.opportunity.id, state.claimId, 'error');
               throw new Error(state.failed);
             }
             if (state.result) {
@@ -2014,19 +2024,11 @@ workflows:
                 (state.result.reasons || []).map(r => r.code).join(',') || '-');
               return state.result;
             }
-            const { opportunity, clientId, loanId, claimId } = state;
+            const { opportunity, clientId, loanId } = state;
             const compared = {};
             for (const key of ['national_id', 'full_name', 'requested_amount', 'currency', 'term_months']) compared[key] = opportunity[key];
-            let registered;
-            try {
-              registered = (await post(`/opportunities/${opportunity.id}/registration`,
-                { fineract_client_id: clientId, fineract_loan_id: loanId, compared })(state)).data;
-            } catch (e) {
-              // Not recorded: this run's claim is released (a registration recorded after all
-              // has ended every claim, so the release then changes nothing)
-              await release(opportunity.id, claimId, 'error');
-              throw e;
-            }
+            const registered = (await post(`/opportunities/${opportunity.id}/registration`,
+              { fineract_client_id: clientId, fineract_loan_id: loanId, compared })(state)).data;
             console.log('registration', opportunity.external_id, 'client', clientId, 'loan', loanId);
             return { decision: 'registered', opportunityId: opportunity.id, externalId: opportunity.external_id,
               stage: registered.stage, clientId, loanId, reasons: [] };

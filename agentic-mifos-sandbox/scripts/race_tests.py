@@ -493,7 +493,7 @@ class Races(demo.Demo):
         """Two registrations at once, and the officer's discard as soon as the first answers. That one has
         usually lost the race in Fineract while the other still writes there: the discard must be refused
         until the other records the registration. The replies are registration-twice's to judge."""
-        stranded, held, other = 0, 0, []
+        stranded, held, unjudged, other = 0, 0, 0, []
         for r in range(1, ROUNDS + 1):
             opportunity_id, curp, external_id, document_id = self.qualified("twice-discard")
             body, barrier = {"opportunity_id": opportunity_id}, threading.Barrier(2)
@@ -507,6 +507,7 @@ class Races(demo.Demo):
                 # Every reply, also one that came at the same moment as `first`
                 runs = [future.result()[0] for future in pending]
             if not self.settle(runs):
+                unjudged += 1
                 self.screen.line(f"round {r}: {NOT_JUDGED}")
                 continue
             stage = self.stage(opportunity_id)["stage"]
@@ -537,6 +538,10 @@ class Races(demo.Demo):
                                 if stranded else "", f"unexpected outcomes: {', '.join(other)}" if other else "") if p]
         if problems:
             return Verdict("FAIL", "; ".join(problems))
+        if unjudged:
+            # A run still going may yet leave something in Fineract: those rounds prove nothing
+            return Verdict("INCONCLUSIVE", f"{unjudged} of {ROUNDS} rounds not judged (a run whose end cannot be established)"
+                                           + (f"; refused in {held}" if held else ""))
         if not held:
             return Verdict("INCONCLUSIVE", "no round discarded while one run had answered and the other still wrote")
         return Verdict("PASS", f"{held} of {ROUNDS} rounds discarded while the other run still wrote, refused each time")

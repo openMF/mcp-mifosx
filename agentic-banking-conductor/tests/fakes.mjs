@@ -28,13 +28,16 @@ export function product(overrides = {}) {
 
 /** A Fineract with one loan product; `state` holds what it knows and what was sent to it. */
 export async function fakeFineract() {
-  const state = { products: [product()], clients: [], loans: [], documents: {}, notes: {}, uploads: [], nextId: 100 };
+  const state = { products: [product()], clients: [], loans: [], documents: {}, notes: {}, uploads: [], nextId: 100,
+    fail: new Set() };
   const basic = `Basic ${Buffer.from(`${FINERACT_USER.username}:${FINERACT_USER.password}`).toString("base64")}`;
   const server = await stub(({ method, path, query, headers, body, raw }) => {
     if (headers.authorization !== basic) return [401, { developerMessage: "unauthorized" }];
     if (headers["fineract-platform-tenantid"] !== "default") return [400, { developerMessage: "no tenant" }];
     if (!path.startsWith(FINERACT_BASE)) return [404, {}];
     const p = path.slice(FINERACT_BASE.length);
+    // A call a test makes fail ("POST /loans/<id>/notes")
+    if (state.fail.has(`${method} ${p}`)) return [500, { developerMessage: "failing on purpose" }];
     let m;
     if (method === "GET" && p === "/loanproducts") return [200, state.products];
     if (method === "GET" && (m = /^\/loanproducts\/(\d+)$/.exec(p))) {

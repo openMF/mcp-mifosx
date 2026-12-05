@@ -138,26 +138,31 @@ async function checkUnderClaim(los, id, claimed, done) {
 // client's, a mobile number another client has) goes to a person
 // (needs_review), and nothing is created or changed in Fineract.
 // Never approves: agent-registration may not (fineract-rbac.json). A run that
-// stops here, or fails, releases the LOS's claim first.
+// stops here releases the LOS's claim first. One that fails releases it only
+// while no loan application can exist for the opportunity: once one may (it
+// was found, or its request was sent), the claim stays until it expires, so
+// the opportunity cannot be discarded with the loan pending in Fineract. A
+// rerun meanwhile reuses the loan and records it.
 async function registerInFineract(state, ctx) {
   if (state.result) return state;
   const { opportunity, claimId } = state;
+  const progress = { loanMayExist: false };
   let written;
   try {
-    written = await writeToFineract(state, ctx);
+    written = await writeToFineract(state, ctx, progress);
   } catch (e) {
-    await release(ctx.los, opportunity.id, claimId, "error");
+    if (!progress.loanMayExist) await release(ctx.los, opportunity.id, claimId, "error");
     throw e;
   }
   if (written.result) {
     await release(ctx.los, opportunity.id, claimId, written.result.decision);
     return written;
   }
-  // The claim goes on to the last task, which releases it if recording fails
-  return { ...written, claimId };
+  // The claim stays: recording the registration, in the last task, ends it
+  return written;
 }
 
-async function writeToFineract(state, { los, fineract }) {
+async function writeToFineract(state, { los, fineract }, progress) {
   const cfg = await fineract.settings();
   const { opportunity, note, document } = state;
   // The image, from the LOS, before anything is created in Fineract (as the
@@ -319,6 +324,7 @@ async function writeToFineract(state, { los, fineract }) {
 
   // The loan application: the one checked above, or a new one
   let loanId;
+  progress.loanMayExist = true;
   if (loan) {
     loanId = loan.id;
   } else {
@@ -359,7 +365,9 @@ async function writeToFineract(state, { los, fineract }) {
 // claim they cannot have changed; the LOS still refuses (409) if they did (a
 // claim that expired), and the task fails; asked again, the loan check above
 // sends it to a person. The same ids again change nothing, so a rerun after a
-// lost reply is safe.
+// lost reply is safe. A recording that fails keeps the claim: the loan is in
+// Fineract, so the opportunity must not move until a rerun records it, or the
+// claim expires.
 async function recordRegistration(state, { los, log }) {
   if (state.result) {
     // The decision and reason codes only: a reason's detail can hold the
@@ -367,19 +375,11 @@ async function recordRegistration(state, { los, log }) {
     log("registration", state.result.decision, (state.result.reasons || []).map((r) => r.code).join(",") || "-");
     return state.result;
   }
-  const { opportunity, clientId, loanId, claimId } = state;
+  const { opportunity, clientId, loanId } = state;
   const compared = {};
   for (const key of ["national_id", "full_name", "requested_amount", "currency", "term_months"]) compared[key] = opportunity[key];
-  let registered;
-  try {
-    registered = (await los.post(`/opportunities/${opportunity.id}/registration`,
-      { fineract_client_id: clientId, fineract_loan_id: loanId, compared })).data;
-  } catch (e) {
-    // Not recorded: this run's claim is released (a registration recorded after all
-    // has ended every claim, so the release then changes nothing)
-    await release(los, opportunity.id, claimId, "error");
-    throw e;
-  }
+  const registered = (await los.post(`/opportunities/${opportunity.id}/registration`,
+    { fineract_client_id: clientId, fineract_loan_id: loanId, compared })).data;
   log("registration", opportunity.external_id, "client", clientId, "loan", loanId);
   return { decision: "registered", opportunityId: opportunity.id, externalId: opportunity.external_id,
     stage: registered.stage, clientId, loanId, reasons: [] };
