@@ -475,17 +475,19 @@ public class MifosXServer {
     JsonNode transferFunds (
         @ToolArg(description = "Source office ID as an integer number (e.g. 1)") Integer fromOffice,
         @ToolArg(description = "Source client ID as an integer number (e.g. 1)") Integer fromClient,
-        @ToolArg(description = "Source account type: \"1\" for savings, \"2\" for loans as a string (e.g. \"2\")") String fromAccountType,
+        @ToolArg(description = "Source account type: \"1\" for a loan, \"2\" for a savings account (e.g. \"2\")") String fromAccountType,
         @ToolArg(description = "Source account ID as a string (e.g. \"1\")") String fromAccountId,
 
         @ToolArg(description = "Destination office ID as a integer number (e.g. 1)") Integer toOffice,
         @ToolArg(description = "Destination client ID as a integer number (e.g. 1)") Integer toClient,
-        @ToolArg(description = "Destination account type: 1 for savings, 2 for loans as a integer number (e.g. 2)") Integer toAccountType,
+        @ToolArg(description = "Destination account type: 1 for a loan, 2 for a savings account (e.g. 2)") Integer toAccountType,
         @ToolArg(description = "Destination account ID as a integer number (e.g. 1)") Integer toAccountId,
 
         @ToolArg(description = "Transfer amount as a decimal number (e.g. 984.76)") Double transferAmount,
         @ToolArg(description = "Optional note describing the transfer as a string (e.g. \"Credit payment\"))", required = false) String transferDescription
     ) throws JsonProcessingException {
+        // Fineract PortfolioAccountType is 1 = loan and 2 = savings. The argument text used to say the opposite.
+        AccountTransferTypes.check(fromAccountType, toAccountType);
         TransferFunds tf = new TransferFunds();
         ObjectMapper ow = new ObjectMapper();
 
