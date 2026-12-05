@@ -261,6 +261,25 @@ test("asked again after a run that stopped half way: the client, document, loan 
     fineract.state.notes[result.loanId].length], [1, 1, 1, 1]);
 });
 
+test("a rerun that finds an earlier run's loan keeps its claim when it fails before reaching the loan", async () => {
+  const { o } = qualified();
+  const ctx = { los: bearerClient(los.url, LOS_TOKEN), fineract: fineractClient(fineract.base, FINERACT_USER), log: () => {} };
+  // The first run wrote everything to Fineract, was never recorded, and its claim expired
+  await tasks.registration_register_in_fineract(
+    await tasks.registration_read_and_check({ data: { opportunity_id: o.id } }, ctx), ctx);
+  for (const c of los.state.claims) c.live = false;
+  o.registration_claimed_until = null;
+  // Asked again, the document must be attached again, and that fails
+  const [client] = fineract.state.clients;
+  fineract.state.documents[client.id] = [];
+  fineract.state.fail.add(`POST /clients/${client.id}/documents`);
+  const checked = await tasks.registration_read_and_check({ data: { opportunity_id: o.id } }, ctx);
+  await assert.rejects(tasks.registration_register_in_fineract(checked, ctx));
+  assert.ok(los.state.claims.some((c) => c.claimId === checked.claimId && c.live), "the rerun's claim stays");
+  assert.ok(o.registration_claimed_until, "the opportunity is held");
+  assert.equal(los.state.releases.length, 0);
+});
+
 test("a read that fails under the claim releases it, then fails the task", async () => {
   const ctx = { los: bearerClient(los.url, LOS_TOKEN), fineract: fineractClient(fineract.base, FINERACT_USER), log: () => {} };
   // The events, read after the claim

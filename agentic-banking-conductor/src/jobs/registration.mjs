@@ -264,6 +264,8 @@ async function writeToFineract(state, { los, fineract }, progress) {
       return stop("needs_review", [{ code: "loan_conflict",
         detail: `loan ${loan.accountNo} with this external ID is ${String(loanStatus.value).toLowerCase()}, principal ${loan.principal}, ${loan.numberOfRepayments} repayments, client ${loan.clientId}` }]);
     }
+    // An earlier run's loan, not recorded yet: from here a failure keeps the claim
+    progress.loanMayExist = true;
   }
 
   // Everything checked: the client, activated or created
