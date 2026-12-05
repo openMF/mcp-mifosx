@@ -5,7 +5,9 @@
 package tools
 
 import (
+	"encoding/json"
 	"fmt"
+	"math"
 	"strconv"
 )
 
@@ -22,6 +24,12 @@ func FormatAmount(amount interface{}) (string, error) {
 		val = float64(v)
 	case int64:
 		val = float64(v)
+	case json.Number:
+		parsed, err := v.Float64()
+		if err != nil {
+			return "", fmt.Errorf("invalid amount string: %v", v)
+		}
+		val = parsed
 	case string:
 		var err error
 		val, err = strconv.ParseFloat(v, 64)
@@ -30,6 +38,10 @@ func FormatAmount(amount interface{}) (string, error) {
 		}
 	default:
 		return "", fmt.Errorf("unsupported amount type: %T", v)
+	}
+
+	if math.IsNaN(val) || math.IsInf(val, 0) {
+		return "", fmt.Errorf("amount must be a finite number")
 	}
 
 	return fmt.Sprintf("%.2f", val), nil
