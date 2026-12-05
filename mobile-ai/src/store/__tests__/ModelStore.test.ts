@@ -1,4 +1,5 @@
-import {describe, it, expect, beforeEach, jest} from '@jest/globals';
+import {describe, it, expect, beforeEach, afterEach, jest} from '@jest/globals';
+import {Platform} from 'react-native';
 import {ModelStore} from '../ModelStore';
 import {getDefaultModel} from '../../config/ModelRegistry';
 import RNFS from 'react-native-fs';
@@ -7,8 +8,13 @@ import DeviceInfo from 'react-native-device-info';
 
 describe('ModelStore', () => {
   let store: ModelStore;
+  const originalPlatformOs = Platform.OS;
 
   const mockContext = {
+    gpu: true,
+    gpuDevice: 'Qualcomm Adreno 740',
+    reasonNoGPU: '',
+    androidLib: 'rnllama_jni_v8_2_dotprod_i8mm_opencl',
     completion: jest.fn(),
     stopCompletion: jest.fn<() => Promise<void>>().mockResolvedValue(undefined),
     release: jest.fn<() => Promise<void>>().mockResolvedValue(undefined),
@@ -16,6 +22,7 @@ describe('ModelStore', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    Object.defineProperty(Platform, 'OS', {value: originalPlatformOs, configurable: true});
     store = new ModelStore();
     (initLlama as any).mockResolvedValue(mockContext);
     (RNFS.exists as any).mockResolvedValue(true);
@@ -29,6 +36,10 @@ describe('ModelStore', () => {
     (DeviceInfo.getModel as any).mockResolvedValue('Pixel 8 Pro');
     (DeviceInfo.getSystemVersion as any).mockResolvedValue('14');
     (DeviceInfo.isEmulator as any).mockResolvedValue(false);
+  });
+
+  afterEach(() => {
+    Object.defineProperty(Platform, 'OS', {value: originalPlatformOs, configurable: true});
   });
 
   describe('initial state', () => {
@@ -134,35 +145,90 @@ describe('ModelStore', () => {
       expect(store.error).toContain('Model file not found');
     });
 
-    it('initializes llama.rn context with hardware-gated parameters', async () => {
+    it('initializes llama.rn context with progress callback and records runtimeBackend', async () => {
+      await store.profileAndGate();
+      (RNFS.exists as any).mockResolvedValue(true);
+
+      const observedProgress: number[] = [];
+      (initLlama as any).mockImplementationOnce(
+        async (_params: any, onProgress?: (p: number) => void) => {
+          if (onProgress) {
+            onProgress(25);
+            observedProgress.push(store.loadProgress);
+            onProgress(70);
+            observedProgress.push(store.loadProgress);
+          }
+          return mockContext;
+        },
+      );
+
+      await store.loadModel();
+
+      expect(initLlama).toHaveBeenCalledWith(
+        {
+          model: expect.stringMatching(/clef-flash-Q4_K_M\.gguf$/),
+          n_ctx: getDefaultModel().maxContextLength,
+          n_gpu_layers: getDefaultModel().recommendedGpuLayers,
+          use_mlock: true,
+          use_mmap: true,
+        },
+        expect.any(Function),
+      );
+
+      expect(observedProgress).toEqual([25, 70]);
+      expect(store.state).toBe('ready');
+      expect(store.isReady).toBe(true);
+      expect(store.loadProgress).toBe(100);
+      expect(store.runtimeBackend).toEqual({
+        androidLib: 'rnllama_jni_v8_2_dotprod_i8mm_opencl',
+        gpu: true,
+        gpuDevice: 'Qualcomm Adreno 740',
+        reasonNoGPU: undefined,
+      });
+    });
+
+    it('disables use_mlock on Android to preserve mmap demand-paging', async () => {
+      Object.defineProperty(Platform, 'OS', {value: 'android', configurable: true});
       await store.profileAndGate();
       (RNFS.exists as any).mockResolvedValue(true);
 
       await store.loadModel();
 
-      expect(initLlama).toHaveBeenCalledWith({
-        model: expect.stringMatching(/clef-flash-Q4_K_M\.gguf$/),
-        n_ctx: getDefaultModel().maxContextLength,
-        n_gpu_layers: getDefaultModel().recommendedGpuLayers,
-        use_mlock: true,
-        use_mmap: true,
-        use_progress_callback: true,
-      });
-
-      expect(store.state).toBe('ready');
-      expect(store.isReady).toBe(true);
-      expect(store.loadProgress).toBe(100);
+      expect(initLlama).toHaveBeenCalledWith(
+        expect.objectContaining({
+          use_mlock: false,
+          use_mmap: true,
+        }),
+        expect.any(Function),
+      );
     });
 
-    it('releases native context cleanly on unloadModel', async () => {
+    it('rejects loadModel when gateResult.allowed is false or missing', async () => {
+      // Case 1: downloadModel sets activeModel without running profileAndGate
+      await store.downloadModel();
+      await expect(store.loadModel()).rejects.toThrow('Call profileAndGate() first');
+      expect(initLlama).not.toHaveBeenCalled();
+
+      // Case 2: profileAndGate ran and denied the device
+      store = new ModelStore();
+      (DeviceInfo.getTotalMemory as any).mockResolvedValueOnce(2 * 1024 * 1024 * 1024);
+      await store.profileAndGate();
+
+      await expect(store.loadModel()).rejects.toThrow('OOM crash');
+      expect(initLlama).not.toHaveBeenCalled();
+      expect(store.state).toBe('error');
+    });
+
+    it('releases native context cleanly on unloadModel and deduplicates concurrent unloads', async () => {
       await store.profileAndGate();
       await store.loadModel();
 
-      await store.unloadModel();
+      await Promise.all([store.unloadModel(), store.unloadModel()]);
 
-      expect(mockContext.release).toHaveBeenCalled();
+      expect(mockContext.release).toHaveBeenCalledTimes(1);
       expect(store.state).toBe('idle');
       expect(store.isReady).toBe(false);
+      expect(store.runtimeBackend).toBeNull();
     });
   });
 
@@ -224,9 +290,16 @@ describe('ModelStore', () => {
       const genPromise = store.generate('Long prompt');
       expect(store.state).toBe('generating');
 
-      store.stopGeneration();
+      const stopPromise = store.stopGeneration();
+      let stopSettled = false;
+      stopPromise.then(() => {
+        stopSettled = true;
+      });
 
+      await new Promise(resolve => setImmediate(resolve));
       expect(mockContext.stopCompletion).toHaveBeenCalled();
+      // stopGeneration must wait until generationPromise settles
+      expect(stopSettled).toBe(false);
 
       // Resolve the stalled completion with interrupted flag
       resolveCompletion({
@@ -235,9 +308,20 @@ describe('ModelStore', () => {
         interrupted: true,
       });
 
+      await stopPromise;
+      expect(stopSettled).toBe(true);
+
       const result = await genPromise;
       expect(result.stopped).toBe(true);
       expect(store.state).toBe('ready');
+
+      // Immediate follow-up generation succeeds without state race
+      (mockContext.completion as any).mockResolvedValueOnce({
+        text: 'Next output',
+        tokens_predicted: 2,
+      });
+      const next = await store.generate('Follow-up prompt');
+      expect(next.text).toBe('Next output');
     });
 
     it('prevents use-after-free crash by safely stopping in-flight generation on unloadModel', async () => {
@@ -302,6 +386,34 @@ describe('ModelStore', () => {
       expect(store.gateResult).toBeNull();
       expect(store.lastResult).toBeNull();
       expect(store.streamingTokens).toBe('');
+      expect(store.runtimeBackend).toBeNull();
+    });
+
+    it('stops generation on handleAppBackground and unloads context on handleMemoryWarning', async () => {
+      await store.profileAndGate();
+      await store.loadModel();
+
+      let resolveCompletion: any;
+      (mockContext.completion as any).mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            resolveCompletion = resolve;
+          }),
+      );
+
+      const genPromise = store.generate('Background prompt');
+      const bgPromise = store.handleAppBackground();
+      await new Promise(resolve => setImmediate(resolve));
+      expect(mockContext.stopCompletion).toHaveBeenCalled();
+
+      resolveCompletion({text: 'Partial', tokens_predicted: 1, interrupted: true});
+      await bgPromise;
+      await genPromise;
+      expect(store.state).toBe('ready');
+
+      await store.handleMemoryWarning();
+      expect(mockContext.release).toHaveBeenCalledTimes(1);
+      expect(store.state).toBe('idle');
     });
   });
 });
