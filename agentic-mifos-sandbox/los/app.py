@@ -154,12 +154,21 @@ class Opportunity(BaseModel):
     reason_note: str | None
     fineract_client_id: int | None
     fineract_loan_id: int | None
+    registration_claimed_until: datetime | None = Field(
+        None, description="While a registration writes to Fineract: the stage and the fields it compares cannot change until "
+                          "then (a time past is a claim that expired)")
     created_at: datetime
     updated_at: datetime
 
 
 class OpportunityList(BaseModel):
     opportunities: list[Opportunity]
+
+
+class RegistrationClaim(BaseModel):
+    claim_id: UUID
+    claimed_until: datetime
+    opportunity: Opportunity
 
 
 class Event(BaseModel):
@@ -418,6 +427,33 @@ def register(who: Annotated[auth.Who, auth.change("register")], opportunity_id: 
     refused (409) if the opportunity's CURP, name, amount, currency or term changed since they were read."""
     return store.register(con, opportunity_id, body.fineract_client_id, body.fineract_loan_id, who.actor,
                           body.compared.model_dump() if body.compared else None)
+
+
+def claim_seconds() -> int:
+    """How long a registration's claim lasts: longer than a registration run may take (OpenFn's
+    runs end at 900 s), so a claim lapses only when its run has died."""
+    seconds = int(os.getenv("LOS_REGISTRATION_CLAIM_SECONDS", "900"))
+    if seconds < 1:
+        raise ValueError("LOS_REGISTRATION_CLAIM_SECONDS must be at least 1")
+    return seconds
+
+
+@app.post("/opportunities/{opportunity_id}/registration/claim", response_model=RegistrationClaim)
+def claim_registration(who: Annotated[auth.Who, auth.change("claim")], opportunity_id: UUID, con: Con):
+    """Claims a qualified opportunity for registration, before it writes to Fineract. Until the registration is
+    recorded, the claim released, or `claimed_until`, the stage and the CURP, name, amount, currency and term cannot
+    change (409), so a discard or an edit cannot leave in Fineract what the LOS would then refuse. Each run has its
+    own claim, and the opportunity is held while any is live. Refused (409) unless the opportunity is qualified."""
+    claim_id, opportunity = store.claim_registration(con, opportunity_id, claim_seconds(), who.actor)
+    return {"claim_id": claim_id, "claimed_until": opportunity["registration_claimed_until"], "opportunity": opportunity}
+
+
+@app.delete("/opportunities/{opportunity_id}/registration/claim/{claim_id}", response_model=Opportunity)
+def release_registration(who: Annotated[auth.Who, auth.change("claim")], opportunity_id: UUID, claim_id: UUID, con: Con,
+                         reason_code: ReasonCode | None = None):
+    """Releases a run's claim when it stopped before recording the registration (`reason_code`, e.g.
+    needs_review). Only that run's: another run's claim still holds the opportunity."""
+    return store.release_registration(con, opportunity_id, claim_id, reason_code, who.actor)
 
 
 # The image is the request body; /docs offers a file picker for it.

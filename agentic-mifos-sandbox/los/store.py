@@ -7,6 +7,7 @@ records an event in the same transaction. Events name the fields that
 changed, never their values, so personal data lives in one place only.
 """
 
+import datetime
 import hashlib
 import json
 import os
@@ -20,6 +21,9 @@ import rules
 
 # Applicant and loan fields; the only ones PATCH may change.
 EDITABLE = ("full_name", "phone", "email", "national_id", "requested_amount", "currency", "term_months", "productive_use")
+# The fields a registration compares when it is recorded (register): while registration holds its
+# claim, they may not change, nor the stage, or what it wrote to Fineract would be left there.
+REGISTRATION_FIELDS = ("national_id", "full_name", "requested_amount", "currency", "term_months")
 
 _stages = ", ".join(f"'{stage}'" for stage in rules.STAGES)
 _kinds = ", ".join(f"'{kind}'" for kind in rules.DOCUMENT_KINDS)
@@ -55,6 +59,10 @@ SCHEMA = (
         CHECK ((stage = 'registered') = (fineract_loan_id IS NOT NULL))
     )
     """,
+    # The end of the latest live registration claim (claim_registration), kept with the opportunity
+    # so every answer shows it; a time past is a claim that expired. Added to a table made before
+    # it, so an existing sandbox gets it when the LOS starts.
+    "ALTER TABLE opportunities ADD COLUMN IF NOT EXISTS registration_claimed_until timestamptz",
     "CREATE INDEX IF NOT EXISTS opportunities_phone ON opportunities (phone)",
     "CREATE INDEX IF NOT EXISTS opportunities_national_id ON opportunities (national_id)",
     "CREATE INDEX IF NOT EXISTS opportunities_stage ON opportunities (stage, created_at)",
@@ -106,6 +114,16 @@ SCHEMA = (
     )
     """,
     "CREATE INDEX IF NOT EXISTS opportunity_assessments_opportunity ON opportunity_assessments (opportunity_id, at)",
+    # Registration's claims, one per run: the opportunity is held while any is live, and a run
+    # releases only its own.
+    """
+    CREATE TABLE IF NOT EXISTS opportunity_registration_claims (
+        id uuid PRIMARY KEY,
+        opportunity_id uuid NOT NULL REFERENCES opportunities (id),
+        claimed_until timestamptz NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS opportunity_registration_claims_opportunity ON opportunity_registration_claims (opportunity_id)",
 )
 # A document without its image, for listings and replies.
 DOCUMENT_COLUMNS = ("id, opportunity_id, kind, content_type, size, sha256, uploaded_at, uploaded_by,"
@@ -156,6 +174,15 @@ def _locked(con: pg8000.native.Connection, opportunity_id: uuid.UUID) -> dict:
     if not found:
         raise NotFound(f"no opportunity {opportunity_id}")
     return found[0]
+
+
+def _check_not_claimed(con, row: dict) -> None:
+    """Refuses a change while a registration holds a claim: until it records the registration,
+    every run releases its claim, or the claims expire (a run that died)."""
+    until = row["registration_claimed_until"]
+    if until is not None and until > _now(con):
+        raise rules.Conflict("registration in Fineract is under way: the opportunity cannot change until "
+                             f"{until.astimezone(datetime.timezone.utc):%H:%M:%S} UTC, or until the registration finishes")
 
 
 def _same_json(stored, sent) -> bool:
@@ -219,6 +246,8 @@ def update(con: pg8000.native.Connection, opportunity_id: uuid.UUID, changes: di
         changed = {column: value for column, value in changes.items() if row[column] != value}
         if not changed:
             return row
+        if any(column in REGISTRATION_FIELDS for column in changed):
+            _check_not_claimed(con, row)
         merged = {**row, **changed}
         if merged["requested_amount"] is not None and merged["currency"] is None:
             raise rules.Invalid("a requested_amount needs a currency")
@@ -234,6 +263,7 @@ def change_stage(con, opportunity_id, target: str, reason_code: str | None, reas
         current = _locked(con, opportunity_id)
         if may_move:
             may_move(current["stage"], target)
+        _check_not_claimed(con, current)
         rules.check_stage_change(current["stage"], target, reason_code, reason_note, current["opted_out"])
         # Paused and discarded keep their reason; any other stage clears it.
         row = _set(con, opportunity_id, {"stage": target, "reason_code": reason_code, "reason_note": reason_note})
@@ -284,9 +314,51 @@ def register(con, opportunity_id, client_id: int, loan_id: int, actor: str, comp
         changed = sorted(field for field, value in (compared or {}).items() if row[field] != value)
         if changed:
             raise rules.Conflict(f"the opportunity's {' and '.join(changed)} changed since the registration read them")
-        row = _set(con, opportunity_id, {"stage": rules.REGISTERED, "fineract_client_id": client_id, "fineract_loan_id": loan_id})
+        con.run("DELETE FROM opportunity_registration_claims WHERE opportunity_id = :id", id=opportunity_id)
+        row = _set(con, opportunity_id, {"stage": rules.REGISTERED, "fineract_client_id": client_id, "fineract_loan_id": loan_id,
+                                         "registration_claimed_until": None})
         _event(con, opportunity_id, actor, "registered", {"fineract_client_id": client_id, "fineract_loan_id": loan_id},
                from_stage="qualified", to_stage=rules.REGISTERED)
+    return row
+
+
+def _latest_claim(con, opportunity_id):
+    """The end of the latest live claim on the opportunity, or None."""
+    return con.run("SELECT max(claimed_until) FROM opportunity_registration_claims"
+                   " WHERE opportunity_id = :id AND claimed_until > now()", id=opportunity_id)[0][0]
+
+
+def claim_registration(con, opportunity_id, seconds: int, actor: str) -> tuple[uuid.UUID, dict]:
+    """Claims a qualified opportunity for one registration run, before it writes to Fineract: while
+    any run's claim is live, the stage and the fields registration compares may not change. Each run
+    has its own claim, ended by recording the registration (every claim), by the run releasing it,
+    or after `seconds` (a run that died). Returns the claim's id and the opportunity."""
+    claim_id = uuid.uuid4()
+    with _transaction(con):
+        row = _locked(con, opportunity_id)
+        rules.check_open(row["stage"])
+        rules.check_registration(row["stage"])
+        # From the clock once the row is locked, not the transaction's start (now()): a wait for the
+        # lock must not shorten the claim
+        until = con.run("SELECT clock_timestamp()")[0][0] + datetime.timedelta(seconds=seconds)
+        con.run("INSERT INTO opportunity_registration_claims (id, opportunity_id, claimed_until) VALUES (:id, :opportunity_id, :until)",
+                id=claim_id, opportunity_id=opportunity_id, until=until)
+        row = _set(con, opportunity_id, {"registration_claimed_until": _latest_claim(con, opportunity_id)})
+        _event(con, opportunity_id, actor, "registration_claimed", {"until": until.isoformat()})
+    return claim_id, row
+
+
+def release_registration(con, opportunity_id, claim_id: uuid.UUID, reason_code: str | None, actor: str) -> dict:
+    """Releases one run's claim, when it stopped before recording a registration. Another run's
+    claim still holds the opportunity: a run that lost a race releases only its own."""
+    with _transaction(con):
+        row = _locked(con, opportunity_id)
+        released = con.run("DELETE FROM opportunity_registration_claims WHERE id = :id AND opportunity_id = :opportunity_id"
+                           " RETURNING id", id=claim_id, opportunity_id=opportunity_id)
+        if not released:
+            return row
+        row = _set(con, opportunity_id, {"registration_claimed_until": _latest_claim(con, opportunity_id)})
+        _event(con, opportunity_id, actor, "registration_released", {"reason_code": reason_code} if reason_code else {})
     return row
 
 
