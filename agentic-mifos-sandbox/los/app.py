@@ -165,6 +165,17 @@ class OpportunityList(BaseModel):
     opportunities: list[Opportunity]
 
 
+class DuplicateOf(BaseModel):
+    external_id: str
+    on: Literal["national_id", "phone"]
+
+
+class IntakeResult(BaseModel):
+    outcome: Literal["created", "discarded", "possible_duplicate", "already_received"]
+    opportunity: Opportunity
+    duplicate_of: DuplicateOf | None = Field(None, description="For possible_duplicate: the newest open or paused match")
+
+
 class RegistrationClaim(BaseModel):
     claim_id: UUID
     claimed_until: datetime
@@ -364,6 +375,16 @@ def health():
 @app.post("/opportunities", status_code=201, response_model=Opportunity)
 def create_opportunity(who: Annotated[auth.Who, auth.change("create")], body: OpportunityCreate, con: Con):
     return store.create(con, body.model_dump(exclude_none=True), who.actor)
+
+
+@app.post("/opportunities/intake", response_model=IntakeResult)
+def intake_lead(who: Annotated[auth.Who, auth.change("intake")], body: OpportunityCreate, con: Con):
+    """A lead from a channel, recorded and set aside in one transaction, so two leads for one
+    person, or one lead sent twice, cannot pass each other: `already_received` (its
+    external_id is known; nothing changes), `discarded` (no phone or email), `possible_duplicate`
+    (paused: an open or paused opportunity has its CURP, or else its phone) or `created`."""
+    outcome, opportunity, duplicate_of = store.intake(con, body.model_dump(exclude_none=True), who.actor)
+    return {"outcome": outcome, "opportunity": opportunity, "duplicate_of": duplicate_of}
 
 
 @app.get("/opportunities", response_model=OpportunityList, dependencies=[auth.allow("search")])
