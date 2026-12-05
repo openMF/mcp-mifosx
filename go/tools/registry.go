@@ -117,9 +117,10 @@ func (r *Registry) registerTools(defs []BaseToolDef) {
 
 				if p.Name == "transactionAmount" || p.Name == "amount" {
 					hardened, err := FormatAmount(val)
-					if err == nil {
-						val = hardened
+					if err != nil {
+						return mcp.NewToolResultError(err.Error()), nil
 					}
+					val = hardened
 				}
 
 				if p.IsPathVar {
