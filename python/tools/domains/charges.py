@@ -69,4 +69,8 @@ def update_charge(charge_id: int, name: str = None, amount: float = None,
         payload["amount"] = amount
     if is_active is not None:
         payload["active"] = is_active
+    # locale is only a format hint. A payload with nothing else is not an update,
+    # but Fineract still answers 200 and the tool would report success.
+    if len(payload) == 1:
+        return {"error": "Provide at least one field to update: name, amount, or is_active."}
     return fineract_client.execute_put(f"charges/{charge_id}", payload)
