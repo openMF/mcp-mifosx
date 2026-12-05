@@ -70,27 +70,49 @@ export async function runBenchmark(
   }
 
   const allRuns: BenchmarkRun[] = [];
+  const benchmarkSignal =
+    typeof modelStore.startBenchmark === 'function'
+      ? modelStore.startBenchmark()
+      : null;
 
-  for (let i = 0; i < runs; i++) {
-    const prompt = BENCHMARK_PROMPTS[i % BENCHMARK_PROMPTS.length];
+  try {
+    for (let i = 0; i < runs; i++) {
+      if (benchmarkSignal?.aborted) {
+        break;
+      }
 
-    console.log(`[Benchmark] Run ${i + 1}/${runs}: "${prompt.slice(0, 40)}..."`);
+      const prompt = BENCHMARK_PROMPTS[i % BENCHMARK_PROMPTS.length];
 
-    const result = await modelStore.generate(prompt, maxTokens, 0.1); // Low temp for consistency
+      console.log(`[Benchmark] Run ${i + 1}/${runs}: "${prompt.slice(0, 40)}..."`);
 
-    allRuns.push({
-      run: i + 1,
-      prompt,
-      result,
-    });
+      const result = await modelStore.generate(prompt, maxTokens, 0.1); // Low temp for consistency
 
-    console.log(
-      `[Benchmark] Run ${i + 1}: ` +
-      `${result.tokPerSec} tok/s, ` +
-      `TTFT=${result.ttftMs}ms, ` +
-      `total=${result.totalMs}ms, ` +
-      `tokens=${result.tokensGenerated}`,
-    );
+      if (benchmarkSignal?.aborted || result.stopped) {
+        break;
+      }
+
+      allRuns.push({
+        run: i + 1,
+        prompt,
+        result,
+      });
+
+      console.log(
+        `[Benchmark] Run ${i + 1}: ` +
+        `${result.tokPerSec} tok/s, ` +
+        `TTFT=${result.ttftMs}ms, ` +
+        `total=${result.totalMs}ms, ` +
+        `tokens=${result.tokensGenerated}`,
+      );
+    }
+  } finally {
+    if (typeof modelStore.endBenchmark === 'function') {
+      modelStore.endBenchmark();
+    }
+  }
+
+  if (allRuns.length === 0) {
+    throw new Error('Benchmark cancelled.');
   }
 
   // Aggregate
