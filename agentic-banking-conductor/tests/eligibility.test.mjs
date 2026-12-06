@@ -47,10 +47,59 @@ function returning(curp, { status = { code: "clientStatusType.active", value: "A
 
 test("advance: a complete opportunity within the product, a new applicant, moves on to documents", async () => {
   const o = los.add();
+  const read = { ...o };
   const result = await run({ opportunity_id: o.id });
   assert.deepEqual(result, { opportunityId: o.id, externalId: o.external_id, decision: "advance", stage: "documents", reasons: [], missing: [] });
   assert.equal(o.stage, "documents");
   assert.match(lines.at(-1), /eligibility opp-\w+ advance/);
+  // The move carries the opportunity as the rules read it
+  const COMPARED = ["stage", "national_id", "full_name", "phone", "requested_amount", "currency", "term_months", "productive_use"];
+  assert.deepEqual(moves()[0].body.compared, Object.fromEntries(COMPARED.map((k) => [k, read[k] ?? null])));
+});
+
+/** The three tasks in order, with `between` run after the opportunity is read and before the decision. */
+async function runWith(input, between) {
+  const ctx = { los: bearerClient(los.url, LOS_TOKEN), fineract: fineractClient(fineract.base, FINERACT_USER),
+    log: (...p) => lines.push(p.join(" ")) };
+  const [readIt, lookUp, decide] = Object.values(tasks);
+  const read = await readIt({ data: input }, ctx);
+  between();
+  return decide(await lookUp(read, ctx), ctx);
+}
+
+test("changed: an edit between the read and the move, and nothing moves", async () => {
+  const o = los.add();
+  const result = await runWith({ opportunity_id: o.id }, () => { o.requested_amount = "150000.00"; });
+  assert.deepEqual(result, { opportunityId: o.id, externalId: o.external_id, decision: "changed", stage: "qualifying", missing: [],
+    reasons: [{ code: "changed", detail: "the opportunity's requested_amount changed since it was read" }] });
+  assert.equal(o.stage, "qualifying");
+  assert.match(lines.at(-1), /eligibility opp-\w+ changed/);
+});
+
+test("changed: another run moved it first; the reply gives the stage it is in now", async () => {
+  const o = los.add();
+  const result = await runWith({ opportunity_id: o.id }, () => { o.stage = "documents"; });
+  assert.deepEqual([result.decision, result.stage, result.reasons[0].detail],
+    ["changed", "documents", "the opportunity's stage changed since it was read"]);
+});
+
+test("changed on the way to paused too: an edit while it would pause, and nothing moves", async () => {
+  const o = los.add({ currency: "EUR" });
+  const result = await runWith({ opportunity_id: o.id }, () => { o.term_months = 24; o.phone = "+525599999999"; });
+  assert.deepEqual([result.decision, result.stage, result.reasons[0].detail],
+    ["changed", "qualifying", "the opportunity's phone and term_months changed since it was read"]);
+  assert.equal(o.reason_code ?? null, null);
+});
+
+test("any other refusal of the move fails the task", async () => {
+  const o = los.add();
+  los.state.fail.add(`POST /opportunities/${o.id}/stage`);
+  try {
+    await assert.rejects(run({ opportunity_id: o.id }), /answered 500/);
+  } finally {
+    los.state.fail.clear();
+  }
+  assert.equal(o.stage, "qualifying");
 });
 
 test("request_data: what is missing, and nothing moves", async () => {

@@ -46,6 +46,8 @@ class Permissions:
     shared: bool = False
     # The stage moves allowed, as (stages from, stages to); None allows any.
     moves: tuple[frozenset[str], frozenset[str]] | None = None
+    # Its stage moves must carry `compared`: the opportunity as its decision read it.
+    moves_compared: bool = False
 
 
 CALLERS = {
@@ -55,9 +57,11 @@ CALLERS = {
     "intake": Permissions(frozenset({"intake"})),
     # The OpenFn eligibility workflow: checks one qualifying opportunity, then
     # moves it on to documents or pauses it with the reason. Never further.
+    # Its move carries what the decision read, so one made on data that changed meanwhile is refused.
     "eligibility": Permissions(
         frozenset({"read", "stage"}),
         moves=(frozenset({"qualifying"}), frozenset({"documents", rules.PAUSED})),
+        moves_compared=True,
     ),
     # The OpenFn identity workflow: reads the newest identity document of an
     # opportunity in documents, records what its check found, then moves the

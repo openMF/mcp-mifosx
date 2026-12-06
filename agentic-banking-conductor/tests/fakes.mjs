@@ -119,6 +119,9 @@ export async function fakeLos() {
     }
     if (method === "POST" && (m = /^\/opportunities\/([^/]+)\/stage$/.exec(path))) {
       const o = find(m[1]);
+      // `compared`: the opportunity as the caller read it; refused if any of it changed since
+      const changed = Object.entries(body.compared || {}).filter(([k, v]) => (o[k] ?? null) !== (v ?? null)).map(([k]) => k).sort();
+      if (changed.length) return [409, { detail: `the opportunity's ${changed.join(" and ")} changed since it was read` }];
       Object.assign(o, { stage: body.stage, reason_code: body.reason_code ?? null, reason_note: body.reason_note ?? null });
       return [200, o];
     }
