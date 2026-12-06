@@ -126,6 +126,13 @@ def contract_violations(operation_name: str, endpoint: str, payload: Dict[str, A
     for name, why in operation.get("forbidden", {}).items():
         if name in payload:
             problems.append(f"{name}: {why}")
+    for rule in operation.get("forbidden_when", []):
+        name = rule["field"]
+        if _applies(rule["if"], payload) and name in payload:
+            val = payload[name]
+            is_blank = val is None or (isinstance(val, str) and not val.strip())
+            if not (rule.get("allow_blank") and is_blank):
+                problems.append(rule.get("message", f"{name}: forbidden by Fineract when {rule['if']}"))
     for rule in operation.get("required_when", []):
         if _applies(rule["if"], payload):
             missing = [
@@ -481,6 +488,166 @@ def test_documented_codes_match_fineract(scenario: Scenario) -> None:
             {},
             None,
         ),
+        # Failing case: feeFrequency supplied without feeInterval
+        (
+            "charge.create",
+            "charges",
+            {
+                "name": "Recurring fee",
+                "amount": 10,
+                "currencyCode": "USD",
+                "chargeAppliesTo": 1,
+                "chargeTimeType": 8,
+                "chargeCalculationType": 1,
+                "chargePaymentMode": 0,
+                "feeFrequency": 0,
+            },
+            {},
+            "feeInterval: required by Fineract",
+        ),
+        # Passing case: feeFrequency=0 with feeInterval=1
+        (
+            "charge.create",
+            "charges",
+            {
+                "name": "Recurring fee",
+                "amount": 10,
+                "currencyCode": "USD",
+                "chargeAppliesTo": 1,
+                "chargeTimeType": 8,
+                "chargeCalculationType": 1,
+                "chargePaymentMode": 0,
+                "feeFrequency": 0,
+                "feeInterval": 1,
+            },
+            {},
+            None,
+        ),
+        # Failing case: invalid chargeAppliesTo=99 must be rejected unconditionally
+        (
+            "charge.create",
+            "charges",
+            {
+                "name": "Unknown applicability",
+                "amount": 10,
+                "currencyCode": "USD",
+                "chargeAppliesTo": 99,
+                "chargeTimeType": 1,
+                "chargeCalculationType": 1,
+            },
+            {},
+            "chargeAppliesTo=99",
+        ),
+        # Failing case: weekly savings charge with non-blank feeOnMonthDay
+        (
+            "charge.create",
+            "charges",
+            {
+                "name": "Weekly fee",
+                "amount": 10,
+                "currencyCode": "USD",
+                "chargeAppliesTo": 2,
+                "chargeTimeType": 11,
+                "chargeCalculationType": 1,
+                "feeOnMonthDay": "01 January",
+                "monthDayFormat": "dd MMMM",
+                "locale": "en",
+            },
+            {},
+            "feeOnMonthDay must be blank",
+        ),
+        # Passing case: weekly savings charge without feeOnMonthDay
+        (
+            "charge.create",
+            "charges",
+            {
+                "name": "Weekly fee",
+                "amount": 10,
+                "currencyCode": "USD",
+                "chargeAppliesTo": 2,
+                "chargeTimeType": 11,
+                "chargeCalculationType": 1,
+            },
+            {},
+            None,
+        ),
+        # Failing case: shares activation only allows Flat (1)
+        (
+            "charge.create",
+            "charges",
+            {
+                "name": "Share activation",
+                "amount": 10,
+                "currencyCode": "USD",
+                "chargeAppliesTo": 4,
+                "chargeTimeType": 13,
+                "chargeCalculationType": 2,
+            },
+            {},
+            "chargeCalculationType=2",
+        ),
+        # Failing case: shares purchase only allows [1, 2]
+        (
+            "charge.create",
+            "charges",
+            {
+                "name": "Share purchase",
+                "amount": 10,
+                "currencyCode": "USD",
+                "chargeAppliesTo": 4,
+                "chargeTimeType": 14,
+                "chargeCalculationType": 3,
+            },
+            {},
+            "chargeCalculationType=3",
+        ),
+        # Failing case: working capital specified due date only allows Flat (1)
+        (
+            "charge.create",
+            "charges",
+            {
+                "name": "WC due date fee",
+                "amount": 10,
+                "currencyCode": "USD",
+                "chargeAppliesTo": 5,
+                "chargeTimeType": 2,
+                "chargeCalculationType": 2,
+            },
+            {},
+            "chargeCalculationType=2",
+        ),
+        # Failing case: working capital only allows REGULAR (0) chargePaymentMode
+        (
+            "charge.create",
+            "charges",
+            {
+                "name": "WC disbursement fee",
+                "amount": 10,
+                "currencyCode": "USD",
+                "chargeAppliesTo": 5,
+                "chargeTimeType": 1,
+                "chargeCalculationType": 2,
+                "chargePaymentMode": 1,
+            },
+            {},
+            "chargePaymentMode=1",
+        ),
+        # Passing case: working capital disbursement fee with valid calculation & payment mode
+        (
+            "charge.create",
+            "charges",
+            {
+                "name": "WC disbursement fee",
+                "amount": 10,
+                "currencyCode": "USD",
+                "chargeAppliesTo": 5,
+                "chargeTimeType": 1,
+                "chargeCalculationType": 2,
+                "chargePaymentMode": 0,
+            },
+            {},
+            None,
+        ),
     ],
     ids=[
         "client_charge_invalid_calc_type",
@@ -496,6 +663,16 @@ def test_documented_codes_match_fineract(scenario: Scenario) -> None:
         "shares_charge_valid_time_type_15",
         "annual_charge_valid_month_day",
         "monthly_charge_valid_month_day",
+        "fee_frequency_missing_fee_interval",
+        "fee_frequency_zero_with_fee_interval",
+        "invalid_charge_applies_to",
+        "weekly_savings_forbids_fee_on_month_day",
+        "weekly_savings_without_fee_on_month_day",
+        "shares_activation_rejects_percent_calc_type",
+        "shares_purchase_rejects_loan_only_calc_type",
+        "working_capital_due_date_rejects_percent_calc_type",
+        "working_capital_rejects_account_transfer_payment_mode",
+        "working_capital_valid_disbursement_charge",
     ],
 )
 def test_contract_violations_payloads(
