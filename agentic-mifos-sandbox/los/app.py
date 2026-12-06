@@ -105,12 +105,29 @@ class OpportunityCreate(ApplicantFields):
         return self
 
 
+class StageCompared(BaseModel):
+    """The opportunity as the caller read it to decide this move."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    stage: Stage
+    national_id: str | None
+    full_name: str | None
+    phone: str | None
+    requested_amount: Decimal | None
+    currency: str | None
+    term_months: int | None
+    productive_use: str | None
+
+
 class StageChange(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     stage: Stage
     reason_code: ReasonCode | None = Field(None, description="Required for paused and discarded, e.g. not_interested")
     reason_note: ReasonNote | None = None
+    compared: StageCompared | None = Field(
+        None, description="The opportunity as the decision read it: refused (409) if any of it changed since. Required for eligibility")
 
 
 class RegistrationCompared(BaseModel):
@@ -425,8 +442,11 @@ def edit_opportunity(who: Annotated[auth.Who, auth.change("edit")], opportunity_
 
 @app.post("/opportunities/{opportunity_id}/stage", response_model=Opportunity)
 def change_stage(who: Annotated[auth.Who, auth.change("stage")], opportunity_id: UUID, body: StageChange, con: Con):
+    if auth.CALLERS[who.caller].moves_compared and body.compared is None:
+        raise rules.Invalid(f"{who.caller} must send compared: the opportunity as its decision read it")
     return store.change_stage(con, opportunity_id, body.stage, body.reason_code, body.reason_note, who.actor,
-                              may_move=partial(auth.check_move, who.caller))
+                              may_move=partial(auth.check_move, who.caller),
+                              compared=body.compared.model_dump() if body.compared else None)
 
 
 @app.post("/opportunities/{opportunity_id}/consents/{kind}", response_model=Opportunity)

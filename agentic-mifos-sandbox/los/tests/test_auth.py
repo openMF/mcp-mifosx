@@ -40,6 +40,10 @@ def test_two_callers_may_not_share_a_token():
     assert OFFICER not in str(refused.value)
 
 
+def test_only_eligibility_must_send_what_its_move_read():
+    assert [caller for caller, permissions in CALLERS.items() if permissions.moves_compared] == ["eligibility"]
+
+
 def test_permissions_name_known_actions():
     for permissions in CALLERS.values():
         assert permissions.actions <= set(ACTIONS)

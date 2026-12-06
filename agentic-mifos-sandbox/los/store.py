@@ -309,10 +309,15 @@ def update(con: pg8000.native.Connection, opportunity_id: uuid.UUID, changes: di
 
 
 def change_stage(con, opportunity_id, target: str, reason_code: str | None, reason_note: str | None, actor: str,
-                 may_move=None) -> dict:
-    """`may_move(current, target)` raises to refuse a move the caller may not make."""
+                 may_move=None, compared: dict | None = None) -> dict:
+    """`may_move(current, target)` raises to refuse a move the caller may not make. `compared`
+    holds the opportunity as the caller read it to decide the move; the move is refused if any
+    of it changed. It is checked first: a move another caller already made is a change."""
     with _transaction(con):
         current = _locked(con, opportunity_id)
+        changed = sorted(field for field, value in (compared or {}).items() if current[field] != value)
+        if changed:
+            raise rules.Conflict(f"the opportunity's {' and '.join(changed)} changed since it was read")
         if may_move:
             may_move(current["stage"], target)
         _check_not_claimed(con, current)
