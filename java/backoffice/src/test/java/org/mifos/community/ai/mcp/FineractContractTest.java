@@ -17,6 +17,7 @@
  */
 package org.mifos.community.ai.mcp;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -112,10 +113,12 @@ public class FineractContractTest {
                 null);
 
         assertNotNull(captured.payload, "Payload must be captured");
+        assertEquals("loanRepayment", captured.methodName);
         JsonNode payloadJson = MAPPER.readTree(captured.payload);
+        String capturedEndpoint = "loans/" + captured.accountId + "/transactions?command=" + captured.command;
         List<String> violations = checkContractViolations(
                 "loan.repayment",
-                "loans/1/transactions?command=repayment",
+                capturedEndpoint,
                 payloadJson,
                 Map.of("paymentTypeId", 4));
         assertTrue(violations.isEmpty(), "Violations found: " + violations);
@@ -176,10 +179,13 @@ public class FineractContractTest {
         server.newSavingsTransaction(8, command, "Note", "Money Transfer", 50.0, "10 June 2025");
 
         assertNotNull(captured.payload, "Payload must be captured");
+        assertEquals("newSavingsTransaction", captured.methodName);
+        assertEquals(command, captured.command);
         JsonNode payloadJson = MAPPER.readTree(captured.payload);
+        String capturedEndpoint = "savingsaccounts/" + captured.accountId + "/transactions?command=" + captured.command;
         List<String> violations = checkContractViolations(
                 operationName,
-                "savingsaccounts/8/transactions?command=" + command,
+                capturedEndpoint,
                 payloadJson,
                 Map.of("paymentTypeId", 4));
         assertTrue(violations.isEmpty(), "Violations found: " + violations);
@@ -354,6 +360,9 @@ public class FineractContractTest {
     }
 
     private static class CapturedCall {
+        String methodName;
+        Object accountId;
+        String command;
         String payload;
     }
 
@@ -368,10 +377,14 @@ public class FineractContractTest {
                         return templateResponse;
                     }
                     if ("loanRepayment".equals(methodName) || "newSavingsTransaction".equals(methodName)) {
+                        captured.methodName = methodName;
+                        captured.accountId = args[0];
+                        captured.command = (String) args[1];
                         captured.payload = (String) args[2];
                         return MAPPER.createObjectNode().put("resourceId", 1);
                     }
                     if ("createCharge".equals(methodName)) {
+                        captured.methodName = methodName;
                         captured.payload = (String) args[0];
                         return MAPPER.createObjectNode().put("resourceId", 10);
                     }
