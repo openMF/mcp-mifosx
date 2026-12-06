@@ -23,8 +23,9 @@ def list_codes():
 @tool
 def get_code(code_id: int):
     """Answers: 'Show me code ID 4' -- one code definition (id, name, systemDefined).
-    Used to check that a code exists: Fineract answers 404 for an unknown code here,
-    while /codes/{id}/codevalues returns an empty list for it."""
+    Used to tell an unknown code from an empty one: Fineract answers 404 for an
+    unknown code here, while /codes/{id}/codevalues returns an empty list for it.
+    Needs the READ_CODE permission, which is separate from READ_CODEVALUE."""
     logger.info(f"[Tool] Fetching code #{code_id}...")
     return fineract_client.execute_get(f"codes/{code_id}")
 

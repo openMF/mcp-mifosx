@@ -5,7 +5,10 @@
 
 """get_code_values answered {"codeValues": []} for a code that does not exist,
 the same as for a real code with no values: Fineract's /codes/{id}/codevalues
-never checks the code. The tool now looks the code up first."""
+never checks the code. An empty list is now followed by a lookup of the code,
+and only a 404 for it is reported as "not found". Reading a code (READ_CODE)
+and reading its values (READ_CODEVALUE) are separate permissions, so a denied
+or failed lookup must not take away values the caller is allowed to read."""
 
 from typing import Any, Dict, List
 from unittest.mock import patch
@@ -17,7 +20,9 @@ from tools.domains.codetables import get_code
 from tools.mcp_adapter import fineract_client
 
 _MISSING = {"error": "Fineract Error: The requested resource is not available.", "status_code": 404}
+_DENIED = {"error": "Fineract Error: User has no authority to: READ_CODE", "status_code": 403}
 _OUTAGE = {"error": "Error 503: Service Unavailable", "status_code": 503}
+_VALUES = [{"id": 15, "name": "Male"}, {"id": 16, "name": "Female"}]
 
 
 def _tool(code_id: int, responses: Dict[str, Any]) -> Any:
@@ -35,29 +40,41 @@ def _endpoints(get: Any) -> List[str]:
 
 
 def test_unknown_code_is_reported_as_not_found() -> None:
-    result, get = _tool(999, {"codes/999": _MISSING})
+    result, get = _tool(999, {"codes/999/codevalues": [], "codes/999": _MISSING})
     assert isinstance(result, ToolError)
     assert "Code ID 999 not found" in str(result)
-    assert _endpoints(get) == ["codes/999"]  # the values are never asked for
+    assert _endpoints(get) == ["codes/999/codevalues", "codes/999"]
 
 
-def test_known_code_returns_its_values() -> None:
-    values = [{"id": 15, "name": "Male"}, {"id": 16, "name": "Female"}]
-    result, get = _tool(4, {"codes/4": {"id": 4, "name": "Gender"}, "codes/4/codevalues": values})
-    assert result == {"codeValues": values}
-    assert _endpoints(get) == ["codes/4", "codes/4/codevalues"]
+def test_code_with_values_needs_no_lookup() -> None:
+    result, get = _tool(4, {"codes/4/codevalues": _VALUES})
+    assert result == {"codeValues": _VALUES}
+    assert _endpoints(get) == ["codes/4/codevalues"]
 
 
 def test_known_code_without_values_still_returns_an_empty_list() -> None:
-    result, _ = _tool(7, {"codes/7": {"id": 7, "name": "Empty"}, "codes/7/codevalues": []})
+    result, get = _tool(7, {"codes/7/codevalues": [], "codes/7": {"id": 7, "name": "Empty"}})
+    assert result == {"codeValues": []}
+    assert _endpoints(get) == ["codes/7/codevalues", "codes/7"]
+
+
+def test_denied_lookup_keeps_the_empty_list() -> None:
+    # The caller may read code values (READ_CODEVALUE) but not codes (READ_CODE).
+    result, _ = _tool(7, {"codes/7/codevalues": [], "codes/7": _DENIED})
     assert result == {"codeValues": []}
 
 
-def test_an_outage_is_not_called_not_found() -> None:
-    result, _ = _tool(4, {"codes/4": _OUTAGE})
+def test_failed_lookup_keeps_the_empty_list() -> None:
+    result, _ = _tool(7, {"codes/7/codevalues": [], "codes/7": _OUTAGE})
+    assert result == {"codeValues": []}
+
+
+def test_failed_values_request_is_reported_without_a_lookup() -> None:
+    result, get = _tool(4, {"codes/4/codevalues": _OUTAGE})
     assert isinstance(result, ToolError)
     assert "not found" not in str(result)
     assert "503" in str(result)
+    assert _endpoints(get) == ["codes/4/codevalues"]
 
 
 def test_get_code_reads_the_code_definition() -> None:
