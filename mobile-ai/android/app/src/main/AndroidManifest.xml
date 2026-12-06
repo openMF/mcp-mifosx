@@ -16,6 +16,12 @@
         android:hardwareAccelerated="true"
         android:supportsRtl="true">
 
+        <!-- Allow linking vendor OpenCL driver on Qualcomm Adreno (Android 12+ linker namespaces);
+             required="false" ensures CPU fallback works on non-OpenCL devices/emulators -->
+        <uses-native-library
+            android:name="libOpenCL.so"
+            android:required="false" />
+
         <activity
             android:name=".MainActivity"
             android:label="@string/app_name"

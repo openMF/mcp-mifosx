@@ -16,6 +16,8 @@ import {
   StyleSheet,
   ActivityIndicator,
   Alert,
+  AppState,
+  type AppStateStatus,
   StatusBar,
 } from 'react-native';
 import {observer} from 'mobx-react-lite';
@@ -27,20 +29,29 @@ const App = observer(() => {
   const [prompt, setPrompt] = useState('');
   const [initialized, setInitialized] = useState(false);
   const [isBenchmarking, setIsBenchmarking] = useState(false);
+  const [isStopping, setIsStopping] = useState(false);
   const [modelExists, setModelExists] = useState(false);
 
-  // ── Initialization: Profile device and check model ──
+  const currentModelState = modelStore.state;
+  const isGateDenied = Boolean(
+    modelStore.gateResult && !modelStore.gateResult.allowed,
+  );
+
+  // ── Initialization & Root Unmount Cleanup ──
   useEffect(() => {
+    let mounted = true;
     (async () => {
       try {
         const model = getDefaultModel();
         const gate = await modelStore.profileAndGate(model);
+        if (!mounted) return;
 
         if (!gate.allowed) {
           Alert.alert(
             'Device Not Supported',
             gate.reason ?? 'This device does not meet minimum hardware requirements.',
           );
+          setInitialized(true);
           return;
         }
 
@@ -50,9 +61,11 @@ const App = observer(() => {
         }
 
         const exists = await modelStore.checkModelExists(model);
+        if (!mounted) return;
         setModelExists(exists);
         setInitialized(true);
       } catch (err: any) {
+        if (!mounted) return;
         Alert.alert(
           'Initialization Error',
           err?.message ?? 'Failed to profile device or initialize model.',
@@ -60,14 +73,44 @@ const App = observer(() => {
         setInitialized(true);
       }
     })();
+
+    return () => {
+      mounted = false;
+      modelStore.cancelDownload();
+      modelStore.unloadModel().catch(() => {});
+    };
   }, []);
 
-  // ── Sync model existence on state change ──
+  // ── AppState Backgrounding & OS Memory Pressure ──
   useEffect(() => {
-    if (modelStore.state === 'idle' || modelStore.state === 'error') {
+    const appStateSub = AppState.addEventListener(
+      'change',
+      (nextState: AppStateStatus) => {
+        if (nextState === 'background') {
+          modelStore.handleAppBackground().catch(() => {});
+        }
+      },
+    );
+
+    const memorySub = AppState.addEventListener('memoryWarning', () => {
+      modelStore.handleMemoryWarning().catch(() => {});
+    });
+
+    return () => {
+      appStateSub.remove();
+      memorySub.remove();
+    };
+  }, []);
+
+  // ── Sync model existence on state change after initialization ──
+  useEffect(() => {
+    if (!initialized || isGateDenied) {
+      return;
+    }
+    if (currentModelState === 'idle' || currentModelState === 'error') {
       modelStore.checkModelExists().then(setModelExists).catch(() => setModelExists(false));
     }
-  }, [modelStore.state]);
+  }, [initialized, isGateDenied, currentModelState]);
 
   // ── Handlers ──
   const handleDownload = useCallback(async () => {
@@ -103,20 +146,26 @@ const App = observer(() => {
   }, []);
 
   const handleGenerate = useCallback(async () => {
-    if (!prompt.trim() || isBenchmarking) return;
+    if (!prompt.trim() || isBenchmarking || isStopping) return;
     try {
       await modelStore.generate(prompt.trim());
     } catch {
       Alert.alert('Error', modelStore.error ?? 'Generation failed.');
     }
-  }, [prompt, isBenchmarking]);
+  }, [prompt, isBenchmarking, isStopping]);
 
-  const handleStop = useCallback(() => {
-    modelStore.stopGeneration();
-  }, []);
+  const handleStop = useCallback(async () => {
+    if (isStopping) return;
+    setIsStopping(true);
+    try {
+      await modelStore.stopGeneration();
+    } finally {
+      setIsStopping(false);
+    }
+  }, [isStopping]);
 
   const handleBenchmark = useCallback(async () => {
-    if (isBenchmarking || modelStore.isGenerating) return;
+    if (isBenchmarking || isStopping || modelStore.isGenerating) return;
     setIsBenchmarking(true);
     try {
       const summary = await runBenchmark(3, 256);
@@ -131,12 +180,12 @@ const App = observer(() => {
     } finally {
       setIsBenchmarking(false);
     }
-  }, [isBenchmarking]);
+  }, [isBenchmarking, isStopping]);
 
   const handleUnload = useCallback(async () => {
-    if (isBenchmarking || modelStore.isGenerating) return;
+    if (isBenchmarking || isStopping || modelStore.isGenerating) return;
     await modelStore.unloadModel();
-  }, [isBenchmarking]);
+  }, [isBenchmarking, isStopping]);
 
   // ── Render ──
   return (
@@ -166,7 +215,15 @@ const App = observer(() => {
           <Text style={styles.deviceText}>
             {modelStore.deviceProfile.brand} {modelStore.deviceProfile.model} ·{' '}
             {modelStore.deviceProfile.totalRamGb.toFixed(1)} GB RAM ·{' '}
-            {modelStore.deviceProfile.hasGpuAcceleration ? 'GPU ✓' : 'CPU only'}
+            {modelStore.runtimeBackend
+              ? `${modelStore.runtimeBackend.gpu ? 'GPU ✓' : 'CPU'}${
+                  modelStore.runtimeBackend.androidLib
+                    ? ` (${modelStore.runtimeBackend.androidLib})`
+                    : ''
+                }`
+              : modelStore.deviceProfile.hasGpuAcceleration
+                ? 'GPU ✓'
+                : 'CPU only'}
           </Text>
         </View>
       )}
@@ -175,6 +232,14 @@ const App = observer(() => {
       <View style={styles.controls}>
         {!initialized ? (
           <ActivityIndicator size="large" color="#e94560" />
+        ) : modelStore.gateResult && !modelStore.gateResult.allowed ? (
+          <View style={styles.unsupportedContainer}>
+            <Text style={styles.unsupportedTitle}>Device Not Supported</Text>
+            <Text style={styles.unsupportedText}>
+              {modelStore.gateResult.reason ??
+                'This device does not meet minimum hardware requirements.'}
+            </Text>
+          </View>
         ) : (
           <>
             {(modelStore.state === 'idle' || modelStore.state === 'error') && (
@@ -245,18 +310,25 @@ const App = observer(() => {
                   />
                   {modelStore.isGenerating ? (
                     <TouchableOpacity
-                      style={[styles.sendButton, styles.buttonDanger]}
-                      onPress={handleStop}>
-                      <Text style={styles.sendText}>Stop</Text>
+                      style={[
+                        styles.sendButton,
+                        styles.buttonDanger,
+                        isStopping && styles.buttonDisabled,
+                      ]}
+                      onPress={handleStop}
+                      disabled={isStopping}>
+                      <Text style={styles.sendText}>
+                        {isStopping ? 'Stopping' : 'Stop'}
+                      </Text>
                     </TouchableOpacity>
                   ) : (
                     <TouchableOpacity
                       style={[
                         styles.sendButton,
-                        isBenchmarking && styles.buttonDisabled,
+                        (isBenchmarking || isStopping) && styles.buttonDisabled,
                       ]}
                       onPress={handleGenerate}
-                      disabled={isBenchmarking}>
+                      disabled={isBenchmarking || isStopping}>
                       <Text style={styles.sendText}>Send</Text>
                     </TouchableOpacity>
                   )}
@@ -266,10 +338,11 @@ const App = observer(() => {
                     style={[
                       styles.button,
                       styles.buttonSmall,
-                      (modelStore.isGenerating || isBenchmarking) && styles.buttonDisabled,
+                      (modelStore.isGenerating || isBenchmarking || isStopping) &&
+                        styles.buttonDisabled,
                     ]}
                     onPress={handleBenchmark}
-                    disabled={modelStore.isGenerating || isBenchmarking}>
+                    disabled={modelStore.isGenerating || isBenchmarking || isStopping}>
                     <Text style={styles.buttonTextSmall}>
                       {isBenchmarking ? 'Benchmarking...' : 'Benchmark'}
                     </Text>
@@ -279,10 +352,11 @@ const App = observer(() => {
                       styles.button,
                       styles.buttonSmall,
                       styles.buttonDanger,
-                      (modelStore.isGenerating || isBenchmarking) && styles.buttonDisabled,
+                      (modelStore.isGenerating || isBenchmarking || isStopping) &&
+                        styles.buttonDisabled,
                     ]}
                     onPress={handleUnload}
-                    disabled={modelStore.isGenerating || isBenchmarking}>
+                    disabled={modelStore.isGenerating || isBenchmarking || isStopping}>
                     <Text style={styles.buttonTextSmall}>Unload</Text>
                   </TouchableOpacity>
                 </View>
@@ -436,6 +510,20 @@ const styles = StyleSheet.create({
     borderColor: '#ff4444',
   },
   errorText: {color: '#ff6666', fontSize: 13},
+  unsupportedContainer: {
+    padding: 14,
+    backgroundColor: '#2c0b0b',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#ff4444',
+  },
+  unsupportedTitle: {
+    color: '#ff6666',
+    fontSize: 15,
+    fontWeight: '700',
+    marginBottom: 4,
+  },
+  unsupportedText: {color: '#f5b7b1', fontSize: 13, lineHeight: 18},
 });
 
 export default App;

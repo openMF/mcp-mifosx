@@ -12,6 +12,7 @@
  */
 
 import {makeAutoObservable, runInAction} from 'mobx';
+import {Platform} from 'react-native';
 import {initLlama, type LlamaContext} from '@pocketpalai/llama.rn';
 import RNFS from 'react-native-fs';
 import type {ModelConfig} from '../config/ModelRegistry';
@@ -56,6 +57,14 @@ export interface GenerationResult {
   stopped: boolean;
 }
 
+/** Native runtime backend info reported by llama.rn after context initialization */
+export interface RuntimeBackendInfo {
+  androidLib?: string;
+  gpu: boolean;
+  gpuDevice?: string;
+  reasonNoGPU?: string;
+}
+
 /**
  * MobX store for model lifecycle management.
  */
@@ -65,6 +74,7 @@ export class ModelStore {
   activeModel: ModelConfig | null = null;
   deviceProfile: DeviceProfile | null = null;
   gateResult: GateResult | null = null;
+  runtimeBackend: RuntimeBackendInfo | null = null;
   error: string | null = null;
 
   downloadProgress: DownloadProgress | null = null;
@@ -77,6 +87,7 @@ export class ModelStore {
   private context: LlamaContext | null = null;
   private generationLease: AbortController | null = null;
   private generationPromise: Promise<GenerationResult> | null = null;
+  private unloadPromise: Promise<void> | null = null;
   private downloadJobId: number | null = null;
 
   constructor() {
@@ -268,6 +279,17 @@ export class ModelStore {
       throw new Error('No active model set. Call profileAndGate() first.');
     }
 
+    if (!this.gateResult?.allowed) {
+      const reason =
+        this.gateResult?.reason ??
+        'Device capabilities have not been verified. Call profileAndGate() first.';
+      runInAction(() => {
+        this.state = 'error';
+        this.error = reason;
+      });
+      throw new Error(reason);
+    }
+
     // Set loading state synchronously to prevent concurrent calls
     this.state = 'loading';
     this.error = null;
@@ -296,32 +318,54 @@ export class ModelStore {
 
     try {
       const gpuLayers = this.gateResult?.recommendedGpuLayers ?? 0;
+      // Disable mlock on Android so mmap weights remain demand-paged and
+      // do not trigger Android Low Memory Killer on 6-8 GB devices.
+      const useMlock = Platform.OS !== 'android';
 
-      const ctx = await initLlama({
-        model: modelPath,
-        n_ctx: this.activeModel.maxContextLength,
-        n_gpu_layers: gpuLayers,
-        use_mlock: true,
-        use_mmap: true,
-        // Progress callback for model loading
-        use_progress_callback: true,
-      });
+      const ctx = await initLlama(
+        {
+          model: modelPath,
+          n_ctx: this.activeModel.maxContextLength,
+          n_gpu_layers: gpuLayers,
+          use_mlock: useMlock,
+          use_mmap: true,
+        },
+        (progress: number) => {
+          runInAction(() => {
+            if (this.state === 'loading') {
+              this.loadProgress = Math.max(0, Math.min(100, Math.round(progress)));
+            }
+          });
+        },
+      );
+
+      const backendInfo: RuntimeBackendInfo = {
+        androidLib: ctx.androidLib,
+        gpu: Boolean(ctx.gpu),
+        gpuDevice: ctx.gpuDevice,
+        reasonNoGPU: ctx.reasonNoGPU || undefined,
+      };
 
       runInAction(() => {
         this.context = ctx;
+        this.runtimeBackend = backendInfo;
         this.state = 'ready';
         this.loadProgress = 100;
       });
 
       console.log(
         `[ModelStore] Model loaded: ${this.activeModel.name} ` +
-        `(${gpuLayers} GPU layers, ctx=${this.activeModel.maxContextLength})`,
+        `(${gpuLayers} GPU layers, ctx=${this.activeModel.maxContextLength}, ` +
+        `lib=${backendInfo.androidLib ?? 'default'}, gpu=${backendInfo.gpu}` +
+        `${backendInfo.gpuDevice ? `, device=${backendInfo.gpuDevice}` : ''}` +
+        `${backendInfo.reasonNoGPU ? `, reasonNoGPU=${backendInfo.reasonNoGPU}` : ''})`,
       );
     } catch (err: any) {
       runInAction(() => {
         this.state = 'error';
         this.error = `Failed to load model: ${err.message}`;
         this.loadProgress = 0;
+        this.runtimeBackend = null;
       });
       throw err;
     }
@@ -333,62 +377,74 @@ export class ModelStore {
    * CRITICAL: This implements the "generation lease" pattern.
    * If a generation is in progress, we stop the completion,
    * await the in-flight promise, then release the context.
-   * Releasing a llama.rn context while a completion is running
-   * causes use-after-free crashes on Android.
+   * Concurrent unloadModel() calls share a single in-flight promise
+   * so native context.release() can never double-free.
    */
   async unloadModel(): Promise<void> {
+    if (this.unloadPromise) {
+      return this.unloadPromise;
+    }
+
     if (!this.context) {
       runInAction(() => {
         this.state = 'idle';
+        this.runtimeBackend = null;
       });
       return;
     }
 
-    runInAction(() => {
-      this.state = 'unloading';
-    });
+    const work = (async () => {
+      runInAction(() => {
+        this.state = 'unloading';
+      });
 
-    // Step 1: Stop any active generation and await its completion
-    if (this.generationLease) {
-      console.log('[ModelStore] Stopping active generation before unload...');
-      this.generationLease.abort();
+      // Step 1: Stop any active generation and await its completion
+      if (this.generationLease || this.generationPromise) {
+        console.log('[ModelStore] Stopping active generation before unload...');
+        this.generationLease?.abort();
 
-      // Stop the llama.cpp decode thread
-      try {
-        await this.context?.stopCompletion();
-      } catch {
-        // Ignore — completion may have already finished
+        try {
+          await this.context?.stopCompletion();
+        } catch {
+          // Ignore — completion may have already finished
+        }
+
+        if (this.generationPromise) {
+          try {
+            await this.generationPromise;
+          } catch {
+            // Expected — aborted generations may reject
+          }
+        }
+
+        runInAction(() => {
+          this.generationLease = null;
+          this.generationPromise = null;
+        });
       }
 
-      // Wait for the in-flight generation promise to settle
-      if (this.generationPromise) {
-        try {
-          await this.generationPromise;
-        } catch {
-          // Expected — aborted generations may reject
-        }
+      // Step 2: Release the native context
+      const ctx = this.context;
+      try {
+        await ctx?.release();
+        console.log('[ModelStore] Context released.');
+      } catch (err: any) {
+        console.warn('[ModelStore] Error releasing context:', err.message);
       }
 
       runInAction(() => {
-        this.generationLease = null;
-        this.generationPromise = null;
+        this.context = null;
+        this.runtimeBackend = null;
+        this.state = 'idle';
+        this.loadProgress = 0;
+        this.streamingTokens = '';
       });
-    }
+    })();
 
-    // Step 2: Release the native context
-    try {
-      await this.context.release();
-      console.log('[ModelStore] Context released.');
-    } catch (err: any) {
-      console.warn('[ModelStore] Error releasing context:', err.message);
-    }
-
-    runInAction(() => {
-      this.context = null;
-      this.state = 'idle';
-      this.loadProgress = 0;
-      this.streamingTokens = '';
+    this.unloadPromise = work.finally(() => {
+      this.unloadPromise = null;
     });
+    return this.unloadPromise;
   }
 
   // ── Text Generation ────────────────────────────────────────────────
@@ -537,21 +593,59 @@ export class ModelStore {
   }
 
   /**
-   * Stop an in-progress generation.
+   * Stop an in-progress generation and wait for the decode promise to settle.
    *
-   * This cleanly aborts the llama.cpp decode thread without
-   * leaking memory by signalling the generation lease and
-   * invoking stopCompletion on the context.
+   * Returning a Promise that awaits `generationPromise` ensures callers performing
+   * rapid "Stop -> Send" or "Stop -> Unload" transitions cannot race `this.state`.
    */
-  stopGeneration(): void {
-    if (this.generationLease) {
-      console.log('[ModelStore] Stopping generation...');
-      this.generationLease.abort();
+  async stopGeneration(): Promise<void> {
+    const lease = this.generationLease;
+    const inFlight = this.generationPromise;
 
-      // Signal llama.cpp to stop the decode thread
-      this.context?.stopCompletion().catch(() => {
-        // Ignore — completion may have already finished
-      });
+    if (!lease && !inFlight) {
+      return;
+    }
+
+    if (lease && !lease.signal.aborted) {
+      console.log('[ModelStore] Stopping generation...');
+      lease.abort();
+    }
+
+    try {
+      await this.context?.stopCompletion();
+    } catch {
+      // Ignore — completion may have already finished
+    }
+
+    if (inFlight) {
+      try {
+        await inFlight;
+      } catch {
+        // Expected — aborted generations may reject
+      }
+    }
+  }
+
+  // ── App Lifecycle & Memory Pressure ──────────────────────────────
+
+  /**
+   * Pause active generation when the app moves to the background so native
+   * decode threads do not keep running unobserved.
+   */
+  async handleAppBackground(): Promise<void> {
+    if (this.isGenerating) {
+      await this.stopGeneration();
+    }
+  }
+
+  /**
+   * Release native context on OS memory-pressure warnings before Android LMK
+   * terminates the process.
+   */
+  async handleMemoryWarning(): Promise<void> {
+    if (this.context) {
+      console.warn('[ModelStore] Memory warning received — unloading native context.');
+      await this.unloadModel();
     }
   }
 
@@ -563,10 +657,7 @@ export class ModelStore {
   async dispose(): Promise<void> {
     this.cancelDownload();
 
-    if (this.generationLease) {
-      this.stopGeneration();
-    }
-
+    await this.stopGeneration();
     await this.unloadModel();
 
     runInAction(() => {
@@ -574,6 +665,7 @@ export class ModelStore {
       this.activeModel = null;
       this.deviceProfile = null;
       this.gateResult = null;
+      this.runtimeBackend = null;
       this.error = null;
       this.lastResult = null;
       this.streamingTokens = '';
