@@ -47,6 +47,7 @@ from tools.domains.clients import (
     update_client,
     update_client_mobile,
 )
+from tools.domains.codetables import get_code as get_code_domain
 from tools.domains.codetables import get_code_values as get_code_values_domain
 from tools.domains.codetables import list_codes as list_codes_domain
 from tools.domains.codetables import list_datatables as list_datatables_domain
@@ -1175,7 +1176,12 @@ def list_system_codes() -> dict:
 @mcp.tool()
 @safe_tool("get_code_values", list_key="codeValues")
 def get_code_values(codeId: int) -> dict:
-    """Get the dropdown values for a specific code. Use list_system_codes() first to find the code ID."""
+    """Get the dropdown values for a specific code. Use list_system_codes() first to find the code ID.
+    Validates codeId exists before executing: Fineract returns an empty list for an
+    unknown code, which would read as a real code with no values."""
+    check = get_code_domain.func(codeId)
+    if not isinstance(check, dict) or "error" in check:
+        return _prefetch_failure(check, f"Code ID {codeId} not found. Call list_system_codes() to see valid codeIds.")
     return get_code_values_domain.func(codeId)
 
 @mcp.tool()
