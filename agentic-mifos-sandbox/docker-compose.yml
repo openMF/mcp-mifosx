@@ -777,6 +777,9 @@ services:
       LOS_REGISTRATION_TOKEN: ${LOS_REGISTRATION_TOKEN:?run scripts/gen-secrets.sh}
       LOS_ASSESSMENT_TOKEN: ${LOS_ASSESSMENT_TOKEN:?run scripts/gen-secrets.sh}
       LOS_OFFICER_TOKEN: ${LOS_OFFICER_TOKEN:?run scripts/gen-secrets.sh}
+      # How long registration's claim holds an opportunity (los/README.md): longer
+      # than a registration run may take (OpenFn's runs end at 900 s).
+      LOS_REGISTRATION_CLAIM_SECONDS: ${LOS_REGISTRATION_CLAIM_SECONDS:-900}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4)"]
       interval: 10s

@@ -1051,7 +1051,8 @@ workflows:
           // A lead from a channel (landing page, Mifos Mobile, ...), checked by
           // rules and recorded in the LOS, the record of opportunities until
           // they reach Fineract. No model: completeness and duplicates have
-          // exact answers. The eligibility step decides what happens next.
+          // exact answers. The LOS finds the duplicates, under a lock; what makes
+          // a lead complete is the job's. The eligibility step decides what happens next.
           // Uses the "los" credential (raw JSON): { baseUrl, access_token }, e.g.
           // http://los:8000 and the LOS's intake token. language-http sends the
           // token as a bearer token, and the LOS records the job as `intake`.
@@ -1081,74 +1082,22 @@ workflows:
               ...extra
             });
 
-            const search = async query =>
-              (await get('/opportunities', { query: { ...query, limit: 200 } })(state)).data.opportunities;
-            const create = async () => (await post('/opportunities', lead)(state)).data;
-            const move = async (opportunity, stage, reason_code, reason_note) =>
-              (await post(`/opportunities/${opportunity.id}/stage`, { stage, reason_code, reason_note })(state)).data;
-
-            const open = opportunity => !['registered', 'discarded'].includes(opportunity.stage);
-            // The newest open or paused opportunity with the same CURP, or else the
-            // same phone. For a resent lead (self): not that opportunity itself, and
-            // only one created before it, which is what the first request compared it with.
-            // created_at in microseconds: the LOS keeps microseconds, Date.parse only
-            // milliseconds, and two leads created in one millisecond would tie. A number holds
-            // them exactly (about 1.8e15 now; exact up to 9e15)
-            const micros = at => {
-              const [, seconds, fraction = '', zone] = /^(.*T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})$/.exec(String(at)) || [];
-              return seconds ? Date.parse(seconds + zone) * 1000 + Number((fraction + '000000').slice(0, 6)) : null;
-            };
-            const findDuplicate = async (record, self = null) => {
-              const earlier = opportunity => !self
-                || (opportunity.id !== self.id && micros(opportunity.created_at) !== null && micros(self.created_at) !== null
-                  && micros(opportunity.created_at) < micros(self.created_at));
-              for (const on of ['national_id', 'phone']) {
-                if (record[on]) {
-                  const [found] = (await search({ [on]: record[on] })).filter(open).filter(earlier);
-                  if (found) return { opportunity: found, on };
-                }
-              }
-              return null;
-            };
-            const discard = async (opportunity, extra = {}) =>
-              result(await move(opportunity, 'discarded', 'no_contact', 'No phone or email'), 'discarded', extra);
-            const pause = async (opportunity, match, extra = {}) =>
-              result(await move(opportunity, 'paused', 'possible_duplicate', `Matches ${match.opportunity.external_id} on ${match.on}`),
-                'possible_duplicate', { duplicateOf: match.opportunity.external_id, ...extra });
-
             if (!lead.channel) {
               return { outcome: 'invalid', errors: ['channel is required'] };
             }
             try {
-              // 1. A channel sending the same lead again. If the first request created
-              // the opportunity but stopped before setting it aside (its answer was
-              // lost, or the move failed), the opportunity is still new: finish that
-              // move now, as the first request would have, and say so (resumed).
-              // Registered and discarded are final, so an earlier opportunity that is
-              // open now was open then too.
-              if (lead.external_id) {
-                const [same] = await search({ external_id: lead.external_id });
-                if (same) {
-                  if (same.stage === 'new') {
-                    if (!same.phone && !same.email) return await discard(same, { resumed: true });
-                    const match = await findDuplicate(same, same);
-                    if (match) return await pause(same, match, { resumed: true });
-                  }
-                  return result(same, 'already_received');
-                }
+              // One call: the LOS records the lead and, in the same transaction, sets it
+              // aside if it cannot be worked on. A lead whose external_id it knows (the
+              // channel sent it again) is already_received; one nobody can contact is
+              // discarded; one with the CURP, or else the phone, of an open or paused
+              // opportunity is paused as a possible_duplicate, naming that opportunity.
+              // Two leads for one person, or one lead sent twice, wait for each other there.
+              const { outcome, opportunity, duplicate_of } = (await post('/opportunities/intake', lead)(state)).data;
+              if (outcome === 'created') {
+                console.log('intake', opportunity.external_id, missing.length ? `incomplete: ${missing.join(', ')}` : 'complete');
+                return result(opportunity, missing.length ? 'incomplete' : 'complete');
               }
-
-              // 2. Nobody can contact the lead: kept for the numbers, not worked on
-              if (!lead.phone && !lead.email) return await discard(await create());
-
-              // 3. The same person in an open or paused opportunity: a person decides
-              const match = await findDuplicate(lead);
-              if (match) return await pause(await create(), match);
-
-              // 4. A new opportunity, complete or not
-              const created = await create();
-              console.log('intake', created.external_id, missing.length ? `incomplete: ${missing.join(', ')}` : 'complete');
-              return result(created, missing.length ? 'incomplete' : 'complete');
+              return result(opportunity, outcome, duplicate_of ? { duplicateOf: duplicate_of.external_id } : {});
             } catch (e) {
               // The LOS refused the lead's data (a phone, email or CURP it cannot
               // read, an amount without a currency): nothing is recorded.
@@ -1650,76 +1599,104 @@ workflows:
           // (webhook_reply: after_completion).
           // Uses the "los-registration" credential (raw JSON): { baseUrl, access_token },
           // the LOS's registration token: it may read an opportunity, its documents
-          // and events, and register it; nothing else.
+          // and events, claim it and register it; nothing else.
           fn(async state => {
             const id = (state.data || {}).opportunity_id;
             const done = (decision, extra = {}) => ({ result: { decision, opportunityId: id, reasons: [], ...extra } });
             if (typeof id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
               return done('invalid', { reasons: [{ code: 'unknown_opportunity', detail: 'opportunity_id must be the id of an opportunity in the LOS' }] });
             }
-            let opportunity;
+            // The claim first: until the LOS records the registration or the claim is
+            // released, the officer can neither move the opportunity nor change what the
+            // registration compares, so nothing it writes in Fineract is left there for an
+            // opportunity the LOS then refuses to register. Everything below reads the
+            // opportunity under the claim. A claim another run holds is taken over.
+            let claimed;
             try {
-              opportunity = (await get(`/opportunities/${id}`)(state)).data;
+              claimed = (await post(`/opportunities/${id}/registration/claim`, {})(state)).data;
             } catch (e) {
               if (e.statusCode === 404) return done('invalid', { reasons: [{ code: 'unknown_opportunity', detail: `no opportunity ${id}` }] });
+              if (e.statusCode !== 409) throw e;
+              // Only a qualified opportunity is claimed
+              const now = (await get(`/opportunities/${id}`)(state)).data;
+              return done('not_qualified', { externalId: now.external_id, stage: now.stage });
+            }
+            const opportunity = claimed.opportunity;
+            const claimId = claimed.claim_id;
+            // A stop releases the claim, with its decision. Best effort: a claim that is
+            // not released expires (LOS_REGISTRATION_CLAIM_SECONDS).
+            const stop = async (decision, reasons) => {
+              try {
+                await del(`/opportunities/${id}/registration/claim/${claimId}`, { query: { reason_code: decision } })(state);
+              } catch (e) {
+                // It expires on its own
+              }
+              return done(decision, { externalId: opportunity.external_id, stage: opportunity.stage, reasons });
+            };
+            // A read that fails under the claim releases it, then fails the run
+            try {
+
+              // What a loan application needs (the eligibility rules checked these,
+              // but the opportunity may have been edited since)
+              const missing = ['full_name', 'national_id', 'requested_amount', 'currency', 'term_months']
+                .filter(key => opportunity[key] === null || opportunity[key] === undefined);
+              if (missing.length) {
+                return stop('invalid', missing.map(key => ({ code: 'missing', detail: `${key} is missing` })));
+              }
+
+              // The client's external ID is the CURP: only one the identity check
+              // found valid on the opportunity's newest CURP document
+              const [document] = (await get(`/opportunities/${id}/documents`)(state)).data.documents.filter(d => d.kind === 'curp');
+              if (!document || document.check_result !== 'valid') {
+                return stop('identity_not_checked', [{ code: 'identity_not_checked',
+                  detail: document ? `the newest CURP document is ${document.check_result || 'not checked'}` : 'no CURP document' }]);
+              }
+              const read = document.extracted || {};
+              if (read.curpClave !== opportunity.national_id) {
+                return stop('identity_not_checked', [{ code: 'identity_not_checked', detail: 'the CURP changed since the document was checked' }]);
+              }
+              // The LOS keeps a document valid when the name is edited afterwards.
+              // Two names are the same as the identity check compares them: accents,
+              // case, punctuation and word order aside, every word of the shorter is
+              // in the longer (a second surname may be missing), with at least two words.
+              const nameWords = s => (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '')
+                .toUpperCase().replace(/[^A-Z ]/g, ' ').split(/\s+/).filter(Boolean);
+              const sameName = (a, b) => {
+                const [shorter, longer] = [nameWords(a), nameWords(b)].sort((x, y) => x.length - y.length);
+                return shorter.length >= 2 && shorter.every(word => longer.includes(word));
+              };
+              if (!sameName(read.fullName, opportunity.full_name)) {
+                return stop('identity_not_checked', [{ code: 'identity_not_checked', detail: 'the name changed since the document was checked' }]);
+              }
+
+              // A note for Credit, from the LOS
+              const events = (await get(`/opportunities/${id}/events`)(state)).data.events;
+              const day = at => String(at).slice(0, 10);
+              const last = match => [...events].reverse().find(match);
+              const eligibility = last(e => e.actor === 'eligibility' && e.action === 'stage');
+              const qualified = last(e => e.action === 'stage' && e.to_stage === 'qualified');
+              const consent = kind => (opportunity[`${kind}_consent_at`] ? day(opportunity[`${kind}_consent_at`]) : 'none');
+              const note = [
+                `Registered from the LOS: opportunity ${opportunity.external_id} (channel ${opportunity.channel})`,
+                `Requested: ${opportunity.requested_amount} ${opportunity.currency} over ${opportunity.term_months} months, productive use: ${opportunity.productive_use || 'not given'}`,
+                `Eligibility: ${eligibility ? `moved to ${eligibility.to_stage} on ${day(eligibility.at)} (eligibility)` : 'not checked by the eligibility workflow'}`,
+                `Identity: CURP ${read.curpClave} checked valid on ${day(document.checked_at)} (name ${read.fullName}, issued ${read.issueDate})`,
+                `Qualified by: ${qualified ? `${qualified.actor} on ${day(qualified.at)}` : 'unknown'}`,
+                `Consents: bureau ${consent('bureau')}, SAT ${consent('sat')}, contact ${consent('contact')}`,
+                `Identity document: attached to the client (LOS document ${document.id})`
+              ].join('\n');
+              // The image the identity check found valid, for the client's documents
+              const image = (await get(`/opportunities/${id}/documents/${document.id}/content`, { parseAs: 'base64' })(state)).data;
+              return { opportunity, note, document: { id: document.id, contentType: document.content_type, curp: read.curpClave,
+                checkedOn: day(document.checked_at), image }, claimId };
+            } catch (e) {
+              try {
+                await del(`/opportunities/${id}/registration/claim/${claimId}`, { query: { reason_code: 'error' } })(state);
+              } catch (_) {
+                // It expires on its own
+              }
               throw e;
             }
-            const stop = (decision, reasons) => done(decision, { externalId: opportunity.external_id, stage: opportunity.stage, reasons });
-            if (opportunity.stage !== 'qualified') return stop('not_qualified', []);
-
-            // What a loan application needs (the eligibility rules checked these,
-            // but the opportunity may have been edited since)
-            const missing = ['full_name', 'national_id', 'requested_amount', 'currency', 'term_months']
-              .filter(key => opportunity[key] === null || opportunity[key] === undefined);
-            if (missing.length) {
-              return stop('invalid', missing.map(key => ({ code: 'missing', detail: `${key} is missing` })));
-            }
-
-            // The client's external ID is the CURP: only one the identity check
-            // found valid on the opportunity's newest CURP document
-            const [document] = (await get(`/opportunities/${id}/documents`)(state)).data.documents.filter(d => d.kind === 'curp');
-            if (!document || document.check_result !== 'valid') {
-              return stop('identity_not_checked', [{ code: 'identity_not_checked',
-                detail: document ? `the newest CURP document is ${document.check_result || 'not checked'}` : 'no CURP document' }]);
-            }
-            const read = document.extracted || {};
-            if (read.curpClave !== opportunity.national_id) {
-              return stop('identity_not_checked', [{ code: 'identity_not_checked', detail: 'the CURP changed since the document was checked' }]);
-            }
-            // The LOS keeps a document valid when the name is edited afterwards.
-            // Two names are the same as the identity check compares them: accents,
-            // case, punctuation and word order aside, every word of the shorter is
-            // in the longer (a second surname may be missing), with at least two words.
-            const nameWords = s => (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '')
-              .toUpperCase().replace(/[^A-Z ]/g, ' ').split(/\s+/).filter(Boolean);
-            const sameName = (a, b) => {
-              const [shorter, longer] = [nameWords(a), nameWords(b)].sort((x, y) => x.length - y.length);
-              return shorter.length >= 2 && shorter.every(word => longer.includes(word));
-            };
-            if (!sameName(read.fullName, opportunity.full_name)) {
-              return stop('identity_not_checked', [{ code: 'identity_not_checked', detail: 'the name changed since the document was checked' }]);
-            }
-
-            // A note for Credit, from the LOS
-            const events = (await get(`/opportunities/${id}/events`)(state)).data.events;
-            const day = at => String(at).slice(0, 10);
-            const last = match => [...events].reverse().find(match);
-            const eligibility = last(e => e.actor === 'eligibility' && e.action === 'stage');
-            const qualified = last(e => e.action === 'stage' && e.to_stage === 'qualified');
-            const consent = kind => (opportunity[`${kind}_consent_at`] ? day(opportunity[`${kind}_consent_at`]) : 'none');
-            const note = [
-              `Registered from the LOS: opportunity ${opportunity.external_id} (channel ${opportunity.channel})`,
-              `Requested: ${opportunity.requested_amount} ${opportunity.currency} over ${opportunity.term_months} months, productive use: ${opportunity.productive_use || 'not given'}`,
-              `Eligibility: ${eligibility ? `moved to ${eligibility.to_stage} on ${day(eligibility.at)} (eligibility)` : 'not checked by the eligibility workflow'}`,
-              `Identity: CURP ${read.curpClave} checked valid on ${day(document.checked_at)} (name ${read.fullName}, issued ${read.issueDate})`,
-              `Qualified by: ${qualified ? `${qualified.actor} on ${day(qualified.at)}` : 'unknown'}`,
-              `Consents: bureau ${consent('bureau')}, SAT ${consent('sat')}, contact ${consent('contact')}`,
-              `Identity document: attached to the client (LOS document ${document.id})`
-            ].join('\n');
-            // The image the identity check found valid, for the client's documents
-            const image = (await get(`/opportunities/${id}/documents/${document.id}/content`, { parseAs: 'base64' })(state)).data;
-            return { opportunity, note, document: { id: document.id, contentType: document.content_type, curp: read.curpClave,
-              checkedOn: day(document.checked_at), image } };
           });
 
       register-in-fineract:
@@ -1737,211 +1714,228 @@ workflows:
           // mobile number another client has) goes to a person (needs_review), and
           // nothing is created or changed in Fineract.
           // Never approves: agent-registration may not (fineract-rbac.json).
+          // This job has Fineract's credential only, so the LOS's claim is released by
+          // the last job, which has the LOS's: a stop keeps the claim's id beside its
+          // result, and an error is kept in `failed`, for that job to fail the run with
+          // it. That job releases the claim after an error only while no loan
+          // application can exist for the opportunity (`loanMayExist`): once one may (it
+          // was found, or its request was sent), the claim stays until it expires, so
+          // the opportunity cannot be discarded with the loan pending in Fineract. A
+          // rerun meanwhile reuses the loan and records it.
           // Uses the "fineract-registration" credential (raw JSON):
           //   { baseUrl, username, password, tenantId, productId, officeId, tls }
           fn(async state => {
             if (state.result) return state;
-            const cfg = state.configuration || {};
-            const { opportunity, note, document } = state;
-            const opts = { headers: { 'Fineract-Platform-TenantId': cfg.tenantId || 'default' } };
-            const productId = Number(cfg.productId || 1);
-            const idOf = v => (v && typeof v === 'object' ? v.id : v);
-            const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July',
-              'August', 'September', 'October', 'November', 'December'];
-            const fmt = d => `${String(d.getDate()).padStart(2, '0')} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
-            const dates = { locale: 'en', dateFormat: 'dd MMMM yyyy' };
-            const today = fmt(new Date());
-            const find = async path => {
-              try {
-                return (await get(path, opts)(state)).data;
-              } catch (e) {
-                if (e.statusCode === 404) return null;
-                throw e;
-              }
-            };
-            const stop = (decision, reasons) => ({ result: { decision, opportunityId: opportunity.id,
-              externalId: opportunity.external_id, stage: opportunity.stage, reasons } });
-            // Fineract allows one client per mobile number: a new client with one that
-            // another client has is refused (HTTP 403, error.msg.client.duplicate.mobileNo)
-            const phoneInUse = e => {
-              let body = e && e.body;
-              if (typeof body === 'string') {
-                try { body = JSON.parse(body); } catch (_) { body = null; }
-              }
-              if (!e || e.statusCode !== 403 || !body || typeof body !== 'object') return false;
-              const code = 'error.msg.client.duplicate.mobileNo';
-              return body.userMessageGlobalisationCode === code
-                || (Array.isArray(body.errors) && body.errors.some(x => x && x.userMessageGlobalisationCode === code));
-            };
-            // The client that has the number, by id and account only: that person's
-            // details stay in Fineract, for the officer to open there. The search
-            // also matches names and external IDs, so only a row whose mobile number
-            // is this one names a client.
-            const phoneOwner = async phone => {
-              try {
-                const found = (await get(`/search?query=${encodeURIComponent(phone)}&resource=clients&exactMatch=true`,
-                  { ...opts, timeout: 15000 })(state)).data || [];
-                const owner = found.find(r => r.entityType === 'CLIENT' && String(r.entityMobileNo || '') === phone);
-                return owner ? `Fineract client ${owner.entityId} (account ${owner.entityAccountNo})` : 'another Fineract client';
-              } catch (e) {
-                return 'another Fineract client';
-              }
-            };
+            let loanMayExist = false;
+            try {
+              const cfg = state.configuration || {};
+              const { opportunity, note, document } = state;
+              const opts = { headers: { 'Fineract-Platform-TenantId': cfg.tenantId || 'default' } };
+              const productId = Number(cfg.productId || 1);
+              const idOf = v => (v && typeof v === 'object' ? v.id : v);
+              const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July',
+                'August', 'September', 'October', 'November', 'December'];
+              const fmt = d => `${String(d.getDate()).padStart(2, '0')} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
+              const dates = { locale: 'en', dateFormat: 'dd MMMM yyyy' };
+              const today = fmt(new Date());
+              const find = async path => {
+                try {
+                  return (await get(path, opts)(state)).data;
+                } catch (e) {
+                  if (e.statusCode === 404) return null;
+                  throw e;
+                }
+              };
+              const stop = (decision, reasons) => ({ result: { decision, opportunityId: opportunity.id,
+                externalId: opportunity.external_id, stage: opportunity.stage, reasons }, claimId: state.claimId });
+              // Fineract allows one client per mobile number: a new client with one that
+              // another client has is refused (HTTP 403, error.msg.client.duplicate.mobileNo)
+              const phoneInUse = e => {
+                let body = e && e.body;
+                if (typeof body === 'string') {
+                  try { body = JSON.parse(body); } catch (_) { body = null; }
+                }
+                if (!e || e.statusCode !== 403 || !body || typeof body !== 'object') return false;
+                const code = 'error.msg.client.duplicate.mobileNo';
+                return body.userMessageGlobalisationCode === code
+                  || (Array.isArray(body.errors) && body.errors.some(x => x && x.userMessageGlobalisationCode === code));
+              };
+              // The client that has the number, by id and account only: that person's
+              // details stay in Fineract, for the officer to open there. The search
+              // also matches names and external IDs, so only a row whose mobile number
+              // is this one names a client.
+              const phoneOwner = async phone => {
+                try {
+                  const found = (await get(`/search?query=${encodeURIComponent(phone)}&resource=clients&exactMatch=true`,
+                    { ...opts, timeout: 15000 })(state)).data || [];
+                  const owner = found.find(r => r.entityType === 'CLIENT' && String(r.entityMobileNo || '') === phone);
+                  return owner ? `Fineract client ${owner.entityId} (account ${owner.entityAccountNo})` : 'another Fineract client';
+                } catch (e) {
+                  return 'another Fineract client';
+                }
+              };
 
-            // The product still fits: the amount is never changed to fit it
-            const product = (await get(`/loanproducts/${productId}`, opts)(state)).data;
-            const amount = Number(opportunity.requested_amount);
-            const term = opportunity.term_months;
-            const reasons = [];
-            const currency = product.currency && product.currency.code;
-            if (opportunity.currency !== currency) {
-              reasons.push({ code: 'currency_not_offered', detail: `currency ${opportunity.currency} not offered (${currency})` });
-            }
-            if ((product.minPrincipal != null && amount < product.minPrincipal) || (product.maxPrincipal != null && amount > product.maxPrincipal)) {
-              reasons.push({ code: 'amount_out_of_range', detail: `amount ${opportunity.requested_amount} outside the product's ${product.minPrincipal} to ${product.maxPrincipal}` });
-            }
-            const monthly = idOf(product.repaymentFrequencyType) === 2 && (product.repaymentEvery || 1) === 1;
-            if (!monthly) {
-              reasons.push({ code: 'product_not_monthly', detail: 'the product does not repay monthly, so the term cannot be its repayments' });
-            } else if ((product.minNumberOfRepayments != null && term < product.minNumberOfRepayments) ||
-                (product.maxNumberOfRepayments != null && term > product.maxNumberOfRepayments)) {
-              reasons.push({ code: 'term_out_of_range', detail: `term ${term} months outside the product's ${product.minNumberOfRepayments} to ${product.maxNumberOfRepayments}` });
-            }
-            if (reasons.length) return stop('invalid', reasons);
-
-            // Two names are the same as the identity check compares them: accents,
-            // case, punctuation and word order aside, every word of the shorter is
-            // in the longer (a second surname may be missing), with at least two words.
-            const nameWords = s => (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '')
-              .toUpperCase().replace(/[^A-Z ]/g, ' ').split(/\s+/).filter(Boolean);
-            const sameName = (a, b) => {
-              const [shorter, longer] = [nameWords(a), nameWords(b)].sort((x, y) => x.length - y.length);
-              return shorter.length >= 2 && shorter.every(word => longer.includes(word));
-            };
-
-            // The client, by CURP: a returning applicant's is reused while it is
-            // active (or pending, activated below) and has the opportunity's name. A
-            // name that differs goes to a person, who compares the two; the detail
-            // names the client by account only, as the names stay in Fineract and the LOS.
-            const clientPath = `/clients/external-id/${encodeURIComponent(opportunity.national_id)}`;
-            const client = await find(clientPath);
-            const clientStatus = client && (client.status || {}).code;
-            if (client) {
-              if (clientStatus !== 'clientStatusType.pending' && clientStatus !== 'clientStatusType.active') {
-                return stop('needs_review', [{ code: 'client_not_active',
-                  detail: `client ${client.accountNo} with this CURP is ${String((client.status || {}).value).toLowerCase()}` }]);
+              // The product still fits: the amount is never changed to fit it
+              const product = (await get(`/loanproducts/${productId}`, opts)(state)).data;
+              const amount = Number(opportunity.requested_amount);
+              const term = opportunity.term_months;
+              const reasons = [];
+              const currency = product.currency && product.currency.code;
+              if (opportunity.currency !== currency) {
+                reasons.push({ code: 'currency_not_offered', detail: `currency ${opportunity.currency} not offered (${currency})` });
               }
-              const clientName = client.displayName || [client.firstname, client.middlename, client.lastname].filter(Boolean).join(' ');
-              if (!sameName(clientName, opportunity.full_name)) {
-                return stop('needs_review', [{ code: 'client_name_mismatch',
-                  detail: `client ${client.accountNo} with this CURP has another name in Fineract` }]);
+              if ((product.minPrincipal != null && amount < product.minPrincipal) || (product.maxPrincipal != null && amount > product.maxPrincipal)) {
+                reasons.push({ code: 'amount_out_of_range', detail: `amount ${opportunity.requested_amount} outside the product's ${product.minPrincipal} to ${product.maxPrincipal}` });
               }
-            }
+              const monthly = idOf(product.repaymentFrequencyType) === 2 && (product.repaymentEvery || 1) === 1;
+              if (!monthly) {
+                reasons.push({ code: 'product_not_monthly', detail: 'the product does not repay monthly, so the term cannot be its repayments' });
+              } else if ((product.minNumberOfRepayments != null && term < product.minNumberOfRepayments) ||
+                  (product.maxNumberOfRepayments != null && term > product.maxNumberOfRepayments)) {
+                reasons.push({ code: 'term_out_of_range', detail: `term ${term} months outside the product's ${product.minNumberOfRepayments} to ${product.maxNumberOfRepayments}` });
+              }
+              if (reasons.length) return stop('invalid', reasons);
 
-            // The loan application, by the opportunity's external ID: reused only
-            // while it still is this opportunity's application, of the client found
-            // by CURP (with no client found, it is another client's)
-            const loan = await find(`/loans/external-id/${encodeURIComponent(opportunity.external_id)}`);
-            if (loan) {
-              const loanStatus = loan.status || {};
-              const open = loanStatus.pendingApproval || loanStatus.waitingForDisbursal || loanStatus.active;
-              if (!client || loan.clientId !== client.id || Number(loan.principal) !== amount || loan.numberOfRepayments !== term || !open) {
-                return stop('needs_review', [{ code: 'loan_conflict',
-                  detail: `loan ${loan.accountNo} with this external ID is ${String(loanStatus.value).toLowerCase()}, principal ${loan.principal}, ${loan.numberOfRepayments} repayments, client ${loan.clientId}` }]);
-              }
-            }
+              // Two names are the same as the identity check compares them: accents,
+              // case, punctuation and word order aside, every word of the shorter is
+              // in the longer (a second surname may be missing), with at least two words.
+              const nameWords = s => (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '')
+                .toUpperCase().replace(/[^A-Z ]/g, ' ').split(/\s+/).filter(Boolean);
+              const sameName = (a, b) => {
+                const [shorter, longer] = [nameWords(a), nameWords(b)].sort((x, y) => x.length - y.length);
+                return shorter.length >= 2 && shorter.every(word => longer.includes(word));
+              };
 
-            // Everything checked: the client, activated or created
-            let clientId;
-            if (client) {
-              if (clientStatus === 'clientStatusType.pending') {
-                await post(`/clients/${client.id}?command=activate`, { activationDate: today, ...dates }, opts)(state);
+              // The client, by CURP: a returning applicant's is reused while it is
+              // active (or pending, activated below) and has the opportunity's name. A
+              // name that differs goes to a person, who compares the two; the detail
+              // names the client by account only, as the names stay in Fineract and the LOS.
+              const clientPath = `/clients/external-id/${encodeURIComponent(opportunity.national_id)}`;
+              const client = await find(clientPath);
+              const clientStatus = client && (client.status || {}).code;
+              if (client) {
+                if (clientStatus !== 'clientStatusType.pending' && clientStatus !== 'clientStatusType.active') {
+                  return stop('needs_review', [{ code: 'client_not_active',
+                    detail: `client ${client.accountNo} with this CURP is ${String((client.status || {}).value).toLowerCase()}` }]);
+                }
+                const clientName = client.displayName || [client.firstname, client.middlename, client.lastname].filter(Boolean).join(' ');
+                if (!sameName(clientName, opportunity.full_name)) {
+                  return stop('needs_review', [{ code: 'client_name_mismatch',
+                    detail: `client ${client.accountNo} with this CURP has another name in Fineract` }]);
+                }
               }
-              clientId = client.id;
-            } else {
-              // Mexican names end in two surnames: "María José López García" is
-              // María José / López García; with two words, the second is the surname
-              const words = opportunity.full_name.trim().split(/\s+/);
-              const surnames = words.length >= 3 ? 2 : 1;
-              try {
-                clientId = (await post('/clients', {
-                  officeId: Number(cfg.officeId || 1),
-                  firstname: words.length > 1 ? words.slice(0, -surnames).join(' ') : words[0],
-                  lastname: words.length > 1 ? words.slice(-surnames).join(' ') : 'NA',
-                  legalFormId: 1,
-                  active: true,
-                  activationDate: today,
-                  externalId: opportunity.national_id,
-                  ...(opportunity.email ? { emailAddress: opportunity.email } : {}),
-                  ...(opportunity.phone ? { mobileNo: opportunity.phone } : {}),
+
+              // The loan application, by the opportunity's external ID: reused only
+              // while it still is this opportunity's application, of the client found
+              // by CURP (with no client found, it is another client's)
+              const loan = await find(`/loans/external-id/${encodeURIComponent(opportunity.external_id)}`);
+              if (loan) {
+                const loanStatus = loan.status || {};
+                const open = loanStatus.pendingApproval || loanStatus.waitingForDisbursal || loanStatus.active;
+                if (!client || loan.clientId !== client.id || Number(loan.principal) !== amount || loan.numberOfRepayments !== term || !open) {
+                  return stop('needs_review', [{ code: 'loan_conflict',
+                    detail: `loan ${loan.accountNo} with this external ID is ${String(loanStatus.value).toLowerCase()}, principal ${loan.principal}, ${loan.numberOfRepayments} repayments, client ${loan.clientId}` }]);
+                }
+                // An earlier run's loan, not recorded yet: from here a failure keeps the claim
+                loanMayExist = true;
+              }
+
+              // Everything checked: the client, activated or created
+              let clientId;
+              if (client) {
+                if (clientStatus === 'clientStatusType.pending') {
+                  await post(`/clients/${client.id}?command=activate`, { activationDate: today, ...dates }, opts)(state);
+                }
+                clientId = client.id;
+              } else {
+                // Mexican names end in two surnames: "María José López García" is
+                // María José / López García; with two words, the second is the surname
+                const words = opportunity.full_name.trim().split(/\s+/);
+                const surnames = words.length >= 3 ? 2 : 1;
+                try {
+                  clientId = (await post('/clients', {
+                    officeId: Number(cfg.officeId || 1),
+                    firstname: words.length > 1 ? words.slice(0, -surnames).join(' ') : words[0],
+                    lastname: words.length > 1 ? words.slice(-surnames).join(' ') : 'NA',
+                    legalFormId: 1,
+                    active: true,
+                    activationDate: today,
+                    externalId: opportunity.national_id,
+                    ...(opportunity.email ? { emailAddress: opportunity.email } : {}),
+                    ...(opportunity.phone ? { mobileNo: opportunity.phone } : {}),
+                    ...dates
+                  }, opts)(state)).data.clientId;
+                } catch (e) {
+                  if (!phoneInUse(e)) throw e;
+                  return stop('needs_review', [{ code: 'phone_in_use',
+                    detail: `mobile number ${opportunity.phone} already belongs to ${await phoneOwner(opportunity.phone)}; Fineract allows one client per mobile number` }]);
+                }
+              }
+
+              // The identity document the check found valid, on the client, once per LOS
+              // document. Jobs have Buffer but no FormData, so the multipart body is
+              // built here: name, description, then the file itself.
+              const tag = `LOS document ${document.id}`;
+              const attached = (await get(`/clients/${clientId}/documents`, opts)(state)).data || [];
+              if (!attached.some(d => String(d.description || '').includes(tag))) {
+                const boundary = `----los-${Math.random().toString(16).slice(2)}${Date.now().toString(16)}`;
+                const field = (name, value) => `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`;
+                // The LOS document's id makes the name unique: Fineract's S3 store
+                // keys files by client and name, so a returning applicant's second
+                // image would otherwise replace the first.
+                const filename = `curp-${document.curp}-${document.id}.${document.contentType === 'image/png' ? 'png' : 'jpg'}`;
+                const body = Buffer.concat([
+                  Buffer.from(field('name', `CURP ${document.curp}`)
+                    + field('description', `Identity document checked valid on ${document.checkedOn}; ${tag}`)
+                    + `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${filename}"\r\n`
+                    + `Content-Type: ${document.contentType}\r\n\r\n`),
+                  Buffer.from(document.image, 'base64'),
+                  Buffer.from(`\r\n--${boundary}--\r\n`)
+                ]);
+                await post(`/clients/${clientId}/documents`, body,
+                  { headers: { ...opts.headers, 'Content-Type': `multipart/form-data; boundary=${boundary}` } })(state);
+              }
+
+              // The loan application: the one checked above, or a new one
+              let loanId;
+              loanMayExist = true;
+              if (loan) {
+                loanId = loan.id;
+              } else {
+                loanId = (await post('/loans', {
+                  clientId,
+                  productId,
+                  principal: amount,
+                  loanTermFrequency: term,
+                  loanTermFrequencyType: 2,
+                  numberOfRepayments: term,
+                  repaymentEvery: 1,
+                  repaymentFrequencyType: 2,
+                  interestRatePerPeriod: product.interestRatePerPeriod,
+                  amortizationType: idOf(product.amortizationType) ?? 1,
+                  interestType: idOf(product.interestType) ?? 0,
+                  interestCalculationPeriodType: idOf(product.interestCalculationPeriodType) ?? 1,
+                  transactionProcessingStrategyCode: product.transactionProcessingStrategyCode || 'mifos-standard-strategy',
+                  // Credit can change it before approving
+                  expectedDisbursementDate: fmt(new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)),
+                  submittedOnDate: today,
+                  loanType: 'individual',
+                  externalId: opportunity.external_id,
                   ...dates
-                }, opts)(state)).data.clientId;
-              } catch (e) {
-                if (!phoneInUse(e)) throw e;
-                return stop('needs_review', [{ code: 'phone_in_use',
-                  detail: `mobile number ${opportunity.phone} already belongs to ${await phoneOwner(opportunity.phone)}; Fineract allows one client per mobile number` }]);
+                }, opts)(state)).data.loanId;
               }
-            }
 
-            // The identity document the check found valid, on the client, once per LOS
-            // document. Jobs have Buffer but no FormData, so the multipart body is
-            // built here: name, description, then the file itself.
-            const tag = `LOS document ${document.id}`;
-            const attached = (await get(`/clients/${clientId}/documents`, opts)(state)).data || [];
-            if (!attached.some(d => String(d.description || '').includes(tag))) {
-              const boundary = `----los-${Math.random().toString(16).slice(2)}${Date.now().toString(16)}`;
-              const field = (name, value) => `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`;
-              // The LOS document's id makes the name unique: Fineract's S3 store
-              // keys files by client and name, so a returning applicant's second
-              // image would otherwise replace the first.
-              const filename = `curp-${document.curp}-${document.id}.${document.contentType === 'image/png' ? 'png' : 'jpg'}`;
-              const body = Buffer.concat([
-                Buffer.from(field('name', `CURP ${document.curp}`)
-                  + field('description', `Identity document checked valid on ${document.checkedOn}; ${tag}`)
-                  + `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${filename}"\r\n`
-                  + `Content-Type: ${document.contentType}\r\n\r\n`),
-                Buffer.from(document.image, 'base64'),
-                Buffer.from(`\r\n--${boundary}--\r\n`)
-              ]);
-              await post(`/clients/${clientId}/documents`, body,
-                { headers: { ...opts.headers, 'Content-Type': `multipart/form-data; boundary=${boundary}` } })(state);
+              // The note for Credit, once
+              const marker = note.split('\n')[0];
+              const notes = (await get(`/loans/${loanId}/notes`, opts)(state)).data || [];
+              if (!notes.some(n => String(n.note || '').startsWith(marker))) {
+                await post(`/loans/${loanId}/notes`, { note }, opts)(state);
+              }
+              return { opportunity, clientId, loanId };
+            } catch (e) {
+              return { failed: (e && e.message) || String(e), opportunity: state.opportunity, claimId: state.claimId,
+                loanMayExist };
             }
-
-            // The loan application: the one checked above, or a new one
-            let loanId;
-            if (loan) {
-              loanId = loan.id;
-            } else {
-              loanId = (await post('/loans', {
-                clientId,
-                productId,
-                principal: amount,
-                loanTermFrequency: term,
-                loanTermFrequencyType: 2,
-                numberOfRepayments: term,
-                repaymentEvery: 1,
-                repaymentFrequencyType: 2,
-                interestRatePerPeriod: product.interestRatePerPeriod,
-                amortizationType: idOf(product.amortizationType) ?? 1,
-                interestType: idOf(product.interestType) ?? 0,
-                interestCalculationPeriodType: idOf(product.interestCalculationPeriodType) ?? 1,
-                transactionProcessingStrategyCode: product.transactionProcessingStrategyCode || 'mifos-standard-strategy',
-                // Credit can change it before approving
-                expectedDisbursementDate: fmt(new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)),
-                submittedOnDate: today,
-                loanType: 'individual',
-                externalId: opportunity.external_id,
-                ...dates
-              }, opts)(state)).data.loanId;
-            }
-
-            // The note for Credit, once
-            const marker = note.split('\n')[0];
-            const notes = (await get(`/loans/${loanId}/notes`, opts)(state)).data || [];
-            if (!notes.some(n => String(n.note || '').startsWith(marker))) {
-              await post(`/loans/${loanId}/notes`, { note }, opts)(state);
-            }
-            return { opportunity, clientId, loanId };
           });
 
       record-registration:
@@ -1951,13 +1945,30 @@ workflows:
         enabled: true
         body: |
           // Moves the opportunity to registered with the Fineract ids, sending the
-          // fields the application was made from: the LOS refuses (409) if any
-          // changed since the first job read them, and the run fails; asked
-          // again, the loan check above sends it to a person. The same ids again
-          // change nothing, so a rerun after a lost reply is safe.
+          // fields the application was made from, which also ends the claim. Under the
+          // claim they cannot have changed; the LOS still refuses (409) if they did (a
+          // claim that expired), and the run fails; asked again, the loan check above
+          // sends it to a person. The same ids again change nothing, so a rerun after
+          // a lost reply is safe. A recording that fails keeps the claim: the loan is
+          // in Fineract, so the opportunity must not move until a rerun records it, or
+          // the claim expires. When the second job stopped, or failed before any loan
+          // could exist, this one releases the claim for it (the first job releases
+          // its own).
           // Uses the "los-registration" credential, like the first job.
           fn(async state => {
+            const release = async (opportunityId, claimId, reasonCode) => {
+              try {
+                await del(`/opportunities/${opportunityId}/registration/claim/${claimId}`, { query: { reason_code: reasonCode } })(state);
+              } catch (e) {
+                // It expires on its own (LOS_REGISTRATION_CLAIM_SECONDS)
+              }
+            };
+            if (state.failed) {
+              if (!state.loanMayExist) await release(state.opportunity.id, state.claimId, 'error');
+              throw new Error(state.failed);
+            }
             if (state.result) {
+              if (state.claimId) await release(state.result.opportunityId, state.claimId, state.result.decision);
               // The decision and reason codes only: a reason's detail can hold the
               // applicant's data, such as a mobile number
               console.log('registration', state.result.decision,

@@ -45,21 +45,9 @@ def test_permissions_name_known_actions():
         assert permissions.actions <= set(ACTIONS)
 
 
-@pytest.mark.parametrize("target", ["paused", "discarded"])
-def test_intake_may_set_a_new_lead_aside(target):
-    check_move("intake", "new", target)
-
-
-@pytest.mark.parametrize("current, target", [
-    ("new", "contacting"),
-    ("new", "qualified"),
-    ("contacting", "paused"),
-    ("paused", "discarded"),
-    ("pre_approved", "discarded"),
-])
-def test_intake_may_make_no_other_move(current, target):
-    with pytest.raises(Forbidden, match="intake may only move an opportunity from new to discarded or paused"):
-        check_move("intake", current, target)
+def test_intake_may_only_record_leads():
+    # Intake sets a lead aside inside its own call, so it needs no search, create or stage move
+    assert CALLERS["intake"].actions == {"intake"}
 
 
 @pytest.mark.parametrize("target", ["documents", "paused"])
