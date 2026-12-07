@@ -3,14 +3,18 @@
 """API tests against a real Postgres database (see conftest.py)."""
 
 import base64
+import datetime
 import hashlib
 import json
+import threading
+import time
 import uuid
 
 import pytest
 from fastapi.routing import APIRoute
 
 import app
+import store
 
 ANA = {
     "channel": "whatsapp",
@@ -26,6 +30,13 @@ ANA = {
 def create(client, body=None, headers=None):
     response = client.post("/opportunities", json=body or ANA, headers=headers)
     assert response.status_code == 201, response.text
+    return response.json()
+
+
+def lead(client, body=None, headers=None):
+    """A lead through intake (POST /opportunities/intake): its answer."""
+    response = client.post("/opportunities/intake", json=body or ANA, headers=headers)
+    assert response.status_code == 200, response.text
     return response.json()
 
 
@@ -118,6 +129,141 @@ def test_search_filters_and_order(client):
 
 def test_search_limit_is_at_most_200(client):
     assert client.get("/opportunities", params={"limit": 201}).status_code == 422
+
+
+# --- Intake -------------------------------------------------------------------
+
+ANA_CURP = "LOGA850101MDFPRN09"
+
+
+def trail(client, opportunity):
+    return [(e["action"], e["actor"], e["from_stage"], e["to_stage"], e["detail"]) for e in events(client, opportunity)]
+
+
+def test_intake_records_a_new_lead(client, intake):
+    answer = lead(client, {**ANA, "national_id": ANA_CURP, "external_id": "web-1"}, headers=intake)
+    assert (answer["outcome"], answer["duplicate_of"]) == ("created", None)
+    assert (answer["opportunity"]["stage"], answer["opportunity"]["external_id"]) == ("new", "web-1")
+    assert [t[:4] for t in trail(client, answer["opportunity"])] == [("created", "intake", None, "new")]
+
+
+def test_intake_discards_a_lead_nobody_can_contact(client, intake):
+    answer = lead(client, {"channel": "web", "full_name": "No Contact"}, headers=intake)
+    opportunity = answer["opportunity"]
+    assert (answer["outcome"], opportunity["stage"], opportunity["reason_code"], opportunity["reason_note"]) == \
+        ("discarded", "discarded", "no_contact", "No phone or email")
+    assert trail(client, opportunity)[1] == ("stage", "intake", "new", "discarded", {"reason_code": "no_contact"})
+
+
+def test_intake_pauses_the_same_person_naming_the_match(client, intake):
+    first = create(client, {**ANA, "national_id": ANA_CURP, "external_id": "web-1"})
+    # The same CURP and the phone however typed: matched on the CURP first
+    answer = lead(client, {**ANA, "national_id": ANA_CURP.lower(), "phone": "+525512345678"}, headers=intake)
+    opportunity = answer["opportunity"]
+    assert (answer["outcome"], answer["duplicate_of"]) == ("possible_duplicate", {"external_id": "web-1", "on": "national_id"})
+    assert (opportunity["stage"], opportunity["reason_code"], opportunity["reason_note"]) == \
+        ("paused", "possible_duplicate", "Matches web-1 on national_id")
+    assert trail(client, opportunity)[1] == ("stage", "intake", "new", "paused", {"reason_code": "possible_duplicate"})
+    # Another CURP with the same phone: matched on the phone, the newest open or paused match
+    answer = lead(client, {**ANA, "national_id": "GOMA850101HDFRRN09"}, headers=intake)
+    assert answer["duplicate_of"] == {"external_id": opportunity["external_id"], "on": "phone"}
+    assert client.get(f"/opportunities/{first['id']}").json()["stage"] == "new"
+
+
+def test_a_registered_or_discarded_match_is_no_duplicate(client, intake):
+    registered = create(client, {**ANA, "national_id": ANA_CURP})
+    move(client, registered, "qualified")
+    assert client.post(f"/opportunities/{registered['id']}/registration",
+                       json={"fineract_client_id": 7, "fineract_loan_id": 14}).status_code == 200
+    discarded = create(client, {**ANA, "national_id": ANA_CURP})
+    move(client, discarded, "discarded", reason_code="not_interested")
+    assert lead(client, {**ANA, "national_id": ANA_CURP}, headers=intake)["outcome"] == "created"
+
+
+def test_a_known_external_id_is_already_received_and_nothing_changes(client, intake):
+    first = lead(client, {**ANA, "external_id": "web-1"}, headers=intake)["opportunity"]
+    again = lead(client, {**ANA, "external_id": "web-1", "full_name": "Ana María López"}, headers=intake)
+    assert (again["outcome"], again["opportunity"], again["duplicate_of"]) == ("already_received", first, None)
+    assert len(client.get("/opportunities").json()["opportunities"]) == 1
+    assert [e["action"] for e in events(client, first)] == ["created"]
+
+
+def test_intake_refuses_what_create_refuses(client, intake):
+    response = client.post("/opportunities/intake", json={**ANA, "currency": None}, headers=intake)
+    assert response.status_code == 422
+    assert client.post("/opportunities/intake", json={"full_name": "No Channel"}, headers=intake).status_code == 422
+    assert client.get("/opportunities").json()["opportunities"] == []
+
+
+def test_an_officer_may_record_a_lead(client):
+    answer = lead(client, headers={"X-Actor": "maria"})
+    assert events(client, answer["opportunity"])[0]["actor"] == "officer:maria"
+
+
+def test_intake_waits_for_another_lead_of_the_same_person(client):
+    """While another transaction holds the CURP's lock, a lead with that CURP waits; it then sees
+    what that transaction created, and is paused as its duplicate."""
+    blocker = store.connect()
+    blocker.run("START TRANSACTION")
+    blocker.run("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))", key=f"national_id:{ANA_CURP}")
+    answered = {}
+
+    def intake_it():
+        con = store.connect()
+        try:
+            answered["lead"] = store.intake(con, {"channel": "web", "national_id": ANA_CURP, "email": "b@example.com"}, "intake")
+        finally:
+            con.close()
+    waiting = threading.Thread(target=intake_it)
+    waiting.start()
+    time.sleep(1)
+    assert waiting.is_alive() and not answered, "the lead waits for the lock"
+    first = store._insert(blocker, {"channel": "web", "national_id": ANA_CURP, "phone": "5511112222",
+                                    "external_id": "web-first"}, "intake")
+    blocker.run("COMMIT")
+    blocker.close()
+    waiting.join(10)
+    outcome, opportunity, duplicate_of = answered["lead"]
+    assert (outcome, opportunity["stage"], duplicate_of) == ("possible_duplicate", "paused",
+                                                             {"external_id": first["external_id"], "on": "national_id"})
+
+
+def at_once(n, call):
+    """n calls of call(con), each on its own connection, started together."""
+    barrier, results = threading.Barrier(n), [None] * n
+
+    def go(i):
+        con = store.connect()
+        try:
+            barrier.wait()
+            results[i] = call(con, i)
+        finally:
+            con.close()
+    threads = [threading.Thread(target=go, args=(i,)) for i in range(n)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+    return results
+
+
+def test_leads_of_one_person_at_once_leave_one_new(client):
+    # In rounds: without the locks, one round seldom lands two leads in the window
+    for r in range(10):
+        curp, phone = f"LOGA8501{r:02d}MDFPRN09", f"55123456{r:02d}"
+        results = at_once(4, lambda con, i: store.intake(
+            con, {"channel": "web", "national_id": curp, "phone": phone, "external_id": f"web-{r}-{i}"}, "intake"))
+        assert sorted(outcome for outcome, _, _ in results) == ["created", *["possible_duplicate"] * 3], r
+        found = client.get("/opportunities", params={"national_id": curp}).json()["opportunities"]
+        assert sorted(o["stage"] for o in found) == ["new", "paused", "paused", "paused"], r
+
+
+def test_one_lead_sent_at_once_is_recorded_once_and_never_refused(client):
+    results = at_once(4, lambda con, i: store.intake(
+        con, {"channel": "web", "national_id": ANA_CURP, "phone": "5512345678", "external_id": "web-1"}, "intake"))
+    assert sorted(outcome for outcome, _, _ in results) == ["already_received"] * 3 + ["created"]
+    assert len({str(o["id"]) for _, o, _ in results}) == 1
+    assert len(client.get("/opportunities").json()["opportunities"]) == 1
 
 
 # --- Edit ---------------------------------------------------------------------
@@ -275,7 +421,7 @@ def test_registration_records_the_fineract_ids_once(client):
 # --- Audit trail --------------------------------------------------------------
 
 def test_events_record_actors_and_stage_moves(client, intake):
-    opportunity = create(client, headers=intake)
+    opportunity = lead(client, headers=intake)["opportunity"]
     move(client, opportunity, "contacting", headers={"X-Actor": "maria"})
     trail = events(client, opportunity)
     assert [(e["action"], e["actor"], e["from_stage"], e["to_stage"]) for e in trail] == [
@@ -298,10 +444,10 @@ def test_events_of_an_unknown_opportunity_are_404(client):
 def test_every_route_but_health_needs_a_token(client):
     del client.headers["Authorization"]
     calls = [(method, route.path.replace("{opportunity_id}", str(uuid.uuid4())).replace("{document_id}", str(uuid.uuid4()))
-              .replace("{kind}", "bureau"))
+              .replace("{claim_id}", str(uuid.uuid4())).replace("{kind}", "bureau"))
              for route in app.app.routes if isinstance(route, APIRoute) and route.path != "/health"
              for method in route.methods]
-    assert len(calls) == 15
+    assert len(calls) == 18
     for method, path in calls:
         response = client.request(method, path)
         assert response.status_code == 401, (method, path, response.text)
@@ -315,38 +461,15 @@ def test_a_malformed_or_unknown_token_is_401(client, authorization):
     assert client.get("/opportunities", headers={"Authorization": authorization}).status_code == 401
 
 
-def test_intake_searches_creates_and_sets_new_leads_aside(client, intake):
-    duplicate = create(client, headers=intake)
-    no_contact = create(client, {"channel": "web", "full_name": "No Contact"}, headers=intake)
-    found = client.get("/opportunities", params={"phone": ANA["phone"]}, headers=intake)
-    assert [o["id"] for o in found.json()["opportunities"]] == [duplicate["id"]]
-
-    assert move(client, duplicate, "paused", headers=intake, reason_code="possible_duplicate").status_code == 200
-    assert move(client, no_contact, "discarded", headers=intake, reason_code="no_contact").status_code == 200
-    assert [e["actor"] for e in events(client, duplicate)] == ["intake", "intake"]
-
-
-@pytest.mark.parametrize("stage", ["contacting", "qualified"])
-def test_intake_may_not_move_a_lead_forward(client, intake, stage):
-    lead = create(client, headers=intake)
-    response = move(client, lead, stage, headers=intake)
-    assert response.status_code == 403
-    assert response.json()["detail"] == "intake may only move an opportunity from new to discarded or paused"
-
-
-def test_intake_may_set_aside_only_a_new_lead(client, intake):
-    lead = create(client)
-    move(client, lead, "pre_approved")
-    assert move(client, lead, "discarded", headers=intake, reason_code="no_contact").status_code == 403
-    assert client.get(f"/opportunities/{lead['id']}").json()["stage"] == "pre_approved"
-
-
-def test_intake_may_not_read_edit_consent_opt_out_register_or_read_events(client, intake):
-    lead = create(client, headers=intake)
-    path = f"/opportunities/{lead['id']}"
+def test_intake_may_only_record_leads(client, intake):
+    known = create(client)
+    path = f"/opportunities/{known['id']}"
     for method, url, body in [
+        ("GET", "/opportunities", None),
+        ("POST", "/opportunities", ANA),
         ("GET", path, None),
         ("PATCH", path, {"email": "ana@example.com"}),
+        ("POST", f"{path}/stage", {"stage": "discarded", "reason_code": "no_contact"}),
         ("POST", f"{path}/consents/bureau", None),
         ("POST", f"{path}/opt-out", None),
         ("POST", f"{path}/registration", {"fineract_client_id": 7, "fineract_loan_id": 14}),
@@ -355,13 +478,13 @@ def test_intake_may_not_read_edit_consent_opt_out_register_or_read_events(client
         response = client.request(method, url, json=body, headers=intake)
         assert response.status_code == 403, (method, url, response.text)
         assert response.json()["detail"].startswith("intake may not ")
-    assert client.get(path).json() == lead
-    assert [e["action"] for e in events(client, lead)] == ["created"]
+    assert client.get(path).json() == known
+    assert [e["action"] for e in events(client, known)] == ["created"]
 
 
 def test_intake_is_named_by_its_token(client, intake):
-    assert events(client, create(client, headers={**intake, "X-Actor": "intake"}))[0]["actor"] == "intake"
-    response = client.post("/opportunities", json=ANA, headers={**intake, "X-Actor": "maria"})
+    assert events(client, lead(client, headers={**intake, "X-Actor": "intake"})["opportunity"])[0]["actor"] == "intake"
+    response = client.post("/opportunities/intake", json={**ANA, "phone": "5598765432"}, headers={**intake, "X-Actor": "maria"})
     assert response.status_code == 403
     assert "X-Actor must be intake or absent" in response.json()["detail"]
     assert len(client.get("/opportunities").json()["opportunities"]) == 1
@@ -804,6 +927,190 @@ def test_registration_may_not_move_edit_consent_upload_search_or_check(client, r
         assert response.status_code == 403, (method, url, response.text)
         assert response.json()["detail"].startswith("registration may not ")
     assert opportunity_of(client, opportunity)["stage"] == "documents"
+
+
+# --- Registration's claim, while it writes to Fineract ----------------------------
+
+UNDER_WAY = "registration in Fineract is under way"
+
+
+def claim(client, opportunity, headers):
+    return client.post(f"/opportunities/{opportunity['id']}/registration/claim", headers=headers)
+
+
+def release(client, opportunity, claim_id, headers, reason_code=None):
+    query = f"?reason_code={reason_code}" if reason_code else ""
+    return client.delete(f"/opportunities/{opportunity['id']}/registration/claim/{claim_id}{query}", headers=headers)
+
+
+def expire_claim(opportunity):
+    """The claims of a run that died, once their time is up."""
+    con = store.connect()
+    try:
+        opportunity_id = uuid.UUID(opportunity["id"])
+        con.run("UPDATE opportunity_registration_claims SET claimed_until = now() - interval '1 second'"
+                " WHERE opportunity_id = :id", id=opportunity_id)
+        con.run("UPDATE opportunities SET registration_claimed_until = now() - interval '1 second' WHERE id = :id", id=opportunity_id)
+    finally:
+        con.close()
+
+
+def test_a_claim_refuses_every_move_and_an_edit_of_what_registration_compares(client, registration):
+    opportunity = qualified_opportunity(client)
+    response = claim(client, opportunity, registration)
+    assert response.status_code == 200, response.text
+    claimed = response.json()
+    assert uuid.UUID(claimed["claim_id"])
+    assert claimed["opportunity"]["registration_claimed_until"] == claimed["claimed_until"]
+    for stage, reason in (("discarded", {"reason_code": "not_interested"}), ("paused", {"reason_code": "waiting"}),
+                          ("pre_approved", {})):
+        response = move(client, opportunity, stage, **reason)
+        assert response.status_code == 409, stage
+        assert response.json()["detail"].startswith(UNDER_WAY)
+    for change in ({"national_id": "LOPA800101MDFRRN08"}, {"full_name": "Ana López García"}, {"requested_amount": 16000},
+                   {"currency": "USD"}, {"term_months": 24}):
+        response = client.patch(f"/opportunities/{opportunity['id']}", json=change)
+        assert response.status_code == 409, change
+        assert response.json()["detail"].startswith(UNDER_WAY)
+    assert opportunity_of(client, opportunity)["stage"] == "qualified"
+    claimed_event = [e for e in events(client, opportunity) if e["action"] == "registration_claimed"]
+    assert [(e["actor"], set(e["detail"])) for e in claimed_event] == [("registration", {"until"})]
+
+
+def test_a_claim_leaves_contact_details_consents_opt_out_and_uploads_alone(client, registration):
+    opportunity = qualified_opportunity(client)
+    assert claim(client, opportunity, registration).status_code == 200
+    path = f"/opportunities/{opportunity['id']}"
+    edit = {"email": "ana@example.com", "phone": "+52 55 1234-0000", "productive_use": "Inventory and a fridge"}
+    assert client.patch(path, json=edit).status_code == 200
+    assert client.post(f"{path}/consents/bureau").status_code == 200
+    assert upload(client, opportunity).status_code == 201
+    assert client.post(f"{path}/opt-out").status_code == 200
+
+
+def test_recording_the_registration_clears_the_claim(client, registration):
+    opportunity = qualified_opportunity(client)
+    assert claim(client, opportunity, registration).status_code == 200
+    assert registration_of(client, opportunity, headers=registration).status_code == 200
+    registered = opportunity_of(client, opportunity)
+    assert (registered["stage"], registered["registration_claimed_until"]) == ("registered", None)
+
+
+def test_a_released_claim_frees_the_opportunity(client, registration):
+    opportunity = qualified_opportunity(client)
+    claim_id = claim(client, opportunity, registration).json()["claim_id"]
+    response = release(client, opportunity, claim_id, registration, reason_code="needs_review")
+    assert response.status_code == 200, response.text
+    assert response.json()["registration_claimed_until"] is None
+    released = [e for e in events(client, opportunity) if e["action"] == "registration_released"]
+    assert [e["detail"] for e in released] == [{"reason_code": "needs_review"}]
+    assert move(client, opportunity, "discarded", reason_code="not_interested").status_code == 200
+
+
+def test_each_run_has_its_own_claim_and_releases_only_its_own(client, registration):
+    """Two registrations at once: the one that loses in Fineract releases its claim while the other still writes."""
+    opportunity = qualified_opportunity(client)
+    first = claim(client, opportunity, registration).json()
+    second = claim(client, opportunity, registration).json()
+    assert first["claim_id"] != second["claim_id"]
+    assert release(client, opportunity, second["claim_id"], registration, reason_code="error").status_code == 200
+    held = opportunity_of(client, opportunity)
+    assert held["registration_claimed_until"] == first["claimed_until"]
+    response = move(client, opportunity, "discarded", reason_code="not_interested")
+    assert response.status_code == 409
+    assert response.json()["detail"].startswith(UNDER_WAY)
+    # An unknown claim, or one already released, changes nothing
+    trail = events(client, opportunity)
+    for claim_id in (str(uuid.uuid4()), second["claim_id"]):
+        assert release(client, opportunity, claim_id, registration).status_code == 200
+    assert events(client, opportunity) == trail
+    assert release(client, opportunity, first["claim_id"], registration).status_code == 200
+    assert opportunity_of(client, opportunity)["registration_claimed_until"] is None
+    assert move(client, opportunity, "discarded", reason_code="not_interested").status_code == 200
+
+
+def test_recording_the_registration_ends_every_claim(client, registration):
+    opportunity = qualified_opportunity(client)
+    for _ in range(2):
+        assert claim(client, opportunity, registration).status_code == 200
+    assert registration_of(client, opportunity, headers=registration).status_code == 200
+    con = store.connect()
+    try:
+        left = con.run("SELECT count(*) FROM opportunity_registration_claims WHERE opportunity_id = :id",
+                       id=uuid.UUID(opportunity["id"]))[0][0]
+    finally:
+        con.close()
+    assert (left, opportunity_of(client, opportunity)["registration_claimed_until"]) == (0, None)
+
+
+def test_a_claim_lasts_its_time_from_when_it_gets_the_opportunity(client):
+    """A claim that waits for the opportunity's lock is not shortened by the wait."""
+    opportunity = qualified_opportunity(client)
+    opportunity_id = uuid.UUID(opportunity["id"])
+    blocker = store.connect()
+    blocker.run("START TRANSACTION")
+    blocker.run("SELECT 1 FROM opportunities WHERE id = :id FOR UPDATE", id=opportunity_id)
+    claimed = {}
+
+    def claim_it():
+        con = store.connect()
+        try:
+            claimed["opportunity"] = store.claim_registration(con, opportunity_id, 2, "registration")[1]
+        finally:
+            con.close()
+    waiting = threading.Thread(target=claim_it)
+    waiting.start()
+    time.sleep(1.5)
+    unlocked = blocker.run("SELECT clock_timestamp()")[0][0]
+    blocker.run("COMMIT")
+    blocker.close()
+    waiting.join()
+    assert claimed["opportunity"]["registration_claimed_until"] - unlocked >= datetime.timedelta(seconds=1.9)
+
+
+def test_an_expired_claim_no_longer_holds(client, registration):
+    opportunity = qualified_opportunity(client)
+    assert claim(client, opportunity, registration).status_code == 200
+    expire_claim(opportunity)
+    assert client.patch(f"/opportunities/{opportunity['id']}", json={"term_months": 24}).status_code == 200
+    assert move(client, opportunity, "discarded", reason_code="not_interested").status_code == 200
+
+
+def test_only_a_qualified_opportunity_is_claimed(client, registration):
+    opportunity = create(client, ANA)
+    response = claim(client, opportunity, registration)
+    assert response.status_code == 409
+    assert "only a qualified opportunity" in response.json()["detail"]
+    registered = qualified_opportunity(client)
+    assert registration_of(client, registered, headers=registration).status_code == 200
+    assert claim(client, registered, registration).status_code == 409
+
+
+def test_only_registration_may_claim_or_release(client, registration, intake, eligibility, identity, assessment):
+    opportunity = qualified_opportunity(client)
+    for headers in (None, intake, eligibility, identity, assessment):
+        response = claim(client, opportunity, headers)
+        assert response.status_code == 403, headers
+        assert response.json()["detail"].endswith("may not claim an opportunity for registration and release it")
+    claim_id = claim(client, opportunity, registration).json()["claim_id"]
+    assert release(client, opportunity, claim_id, None).status_code == 403
+    assert opportunity_of(client, opportunity)["registration_claimed_until"] is not None
+
+
+def test_the_claims_are_added_to_a_database_made_before_them(client):
+    """An existing sandbox's LOS database gets the claims' table and column when the LOS starts."""
+    con = store.connect()
+    try:
+        con.run("DROP TABLE opportunity_registration_claims")
+        con.run("ALTER TABLE opportunities DROP COLUMN registration_claimed_until")
+        store.create_schema(con)
+        store.create_schema(con)  # and again, as on every start
+        columns = {row[0] for row in con.run("SELECT column_name FROM information_schema.columns WHERE table_name = 'opportunities'")}
+        tables = {row[0] for row in con.run("SELECT table_name FROM information_schema.tables WHERE table_name LIKE 'opportunit%'")}
+    finally:
+        con.close()
+    assert "registration_claimed_until" in columns
+    assert "opportunity_registration_claims" in tables
 
 
 # --- Assessments ----------------------------------------------------------------
