@@ -25,15 +25,19 @@ def list_gl_accounts(type: int = None):
 
 @tool
 def get_journal_entries(account_id: int = None, transaction_id: str = None):
-    """Answers: 'Show me the ledger for account #5' or 'Show details for txn LDGR-123'"""
-    endpoint = "journalentries"
-    params = []
-    if account_id: params.append(f"glAccountId={account_id}")
-    if transaction_id: params.append(f"transactionId={transaction_id}")
-    if params: endpoint += "?" + "&".join(params)
+    """Answers: 'Show me the ledger for account #5' or 'Show details for txn LDGR-123'.
+
+    Optional account_id and transaction_id filters may be combined; absent or
+    empty filters are omitted. Pass filter values as query parameters so reserved
+    characters in a transaction ID survive HTTP encoding. Returns the adapter's
+    journal-entry response or error unchanged.
+    """
+    params = {}
+    if account_id: params["glAccountId"] = account_id
+    if transaction_id: params["transactionId"] = transaction_id
 
     logger.info("[Tool] Fetching Journal Entries...")
-    return fineract_client.execute_get(endpoint)
+    return fineract_client.execute_get("journalentries", params=params)
 
 def _validate_journal_items(items: list, label: str) -> dict | None:
     for item in items:
