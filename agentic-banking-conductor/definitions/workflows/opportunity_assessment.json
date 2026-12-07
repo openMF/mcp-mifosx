@@ -1,0 +1,47 @@
+{
+  "name": "opportunity_assessment",
+  "version": 1,
+  "schemaVersion": 2,
+  "description": "An opportunity in assessing: the simulated bureau, the rules and the decision agent, recorded in the LOS (OpenFn workflow opportunity-assessment)",
+  "timeoutSeconds": 900,
+  "timeoutPolicy": "TIME_OUT_WF",
+  "tasks": [
+    {
+      "name": "assessment_read_opportunity",
+      "taskReferenceName": "assessment_read_opportunity",
+      "type": "SIMPLE",
+      "inputParameters": {
+        "state": {
+          "data": "${workflow.input}"
+        }
+      }
+    },
+    {
+      "name": "assessment_bureau_and_rules",
+      "taskReferenceName": "assessment_bureau_and_rules",
+      "type": "SIMPLE",
+      "inputParameters": {
+        "state": "${assessment_read_opportunity.output}"
+      }
+    },
+    {
+      "name": "assessment_decision_support",
+      "taskReferenceName": "assessment_decision_support",
+      "type": "SIMPLE",
+      "inputParameters": {
+        "state": "${assessment_bureau_and_rules.output}"
+      }
+    },
+    {
+      "name": "assessment_record_assessment",
+      "taskReferenceName": "assessment_record_assessment",
+      "type": "SIMPLE",
+      "inputParameters": {
+        "state": "${assessment_decision_support.output}"
+      }
+    }
+  ],
+  "outputParameters": {
+    "data": "${assessment_record_assessment.output}"
+  }
+}

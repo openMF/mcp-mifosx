@@ -192,7 +192,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=sandbox-conductor
 
   demo:
-    name: Demo script
+    name: Demo and race scripts
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -210,7 +210,7 @@ jobs:
       - name: Lint with ruff
         run: |
           pip install ruff==0.16.10
-          ruff check scripts/demo.py scripts/demo_constancia.py
+          ruff check scripts/demo.py scripts/demo_constancia.py scripts/race_tests.py
 
       # The demo reads its ports, webhook triggers and keys from the compose
       # configuration and .env: a renamed setting fails here, not in a demo.
@@ -219,6 +219,17 @@ jobs:
 
       - name: Check the demo's configuration
         run: python3 scripts/demo.py --check-config
+
+      # The same on Conductor: its entry's port and keys, with its profile
+      - name: Check the demo's configuration on Conductor
+        run: python3 scripts/demo.py --check-config --engine conductor
+
+      # The race tests reach the sandbox the demo's way: the same configuration, on both engines
+      - name: Check the race tests' configuration
+        run: python3 scripts/race_tests.py --check-config
+
+      - name: Check the race tests' configuration on Conductor
+        run: python3 scripts/race_tests.py --check-config --engine conductor
 
       # The demo draws each constancia with Pillow in the MCP server's image,
       # under the name docker compose gives it.

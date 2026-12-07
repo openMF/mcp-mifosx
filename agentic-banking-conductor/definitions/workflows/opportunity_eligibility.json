@@ -1,0 +1,39 @@
+{
+  "name": "opportunity_eligibility",
+  "version": 1,
+  "schemaVersion": 2,
+  "description": "An opportunity in qualifying, checked against the Fineract loan product and the applicant's history there (OpenFn workflow opportunity-eligibility)",
+  "timeoutSeconds": 900,
+  "timeoutPolicy": "TIME_OUT_WF",
+  "tasks": [
+    {
+      "name": "eligibility_read_opportunity",
+      "taskReferenceName": "eligibility_read_opportunity",
+      "type": "SIMPLE",
+      "inputParameters": {
+        "state": {
+          "data": "${workflow.input}"
+        }
+      }
+    },
+    {
+      "name": "eligibility_look_up_applicant",
+      "taskReferenceName": "eligibility_look_up_applicant",
+      "type": "SIMPLE",
+      "inputParameters": {
+        "state": "${eligibility_read_opportunity.output}"
+      }
+    },
+    {
+      "name": "eligibility_decide_eligibility",
+      "taskReferenceName": "eligibility_decide_eligibility",
+      "type": "SIMPLE",
+      "inputParameters": {
+        "state": "${eligibility_look_up_applicant.output}"
+      }
+    }
+  ],
+  "outputParameters": {
+    "data": "${eligibility_decide_eligibility.output}"
+  }
+}

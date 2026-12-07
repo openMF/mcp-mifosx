@@ -36,7 +36,8 @@ def client(monkeypatch):
     with TestClient(app.app, headers=bearer(OFFICER_TOKEN)) as test_client:
         con = store.connect()
         try:
-            con.run("TRUNCATE opportunity_assessments, opportunity_documents, opportunity_events, opportunities")
+            con.run("TRUNCATE opportunity_registration_claims, opportunity_assessments, opportunity_documents, opportunity_events,"
+                    " opportunities")
         finally:
             con.close()
         yield test_client

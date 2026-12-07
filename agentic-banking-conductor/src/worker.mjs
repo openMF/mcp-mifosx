@@ -14,6 +14,15 @@
 // Environment:
 //   CONDUCTOR_URL              http://conductor:8080
 //   LOS_URL, LOS_TOKEN         the LOS and this workflow's caller token
+//   FINERACT_URL, FINERACT_USERNAME, FINERACT_PASSWORD
+//                              Fineract and this workflow's service user (a job that needs it)
+//   FINERACT_TENANT (default), FINERACT_OFFICE_ID (1), FINERACT_PRODUCT_SHORT_NAME (AGPL)
+//   FINERACT_SKIP_TLS_VERIFY   true for the sandbox's self-signed certificate (Fineract calls only)
+//   OLLAMA_URL, OLLAMA_VISION_MODEL
+//                              the vision model's server and name (identity), no key
+//   AGENT_DECISION_URL, AGENT_DECISION_TOKEN
+//                              the decision agent's runner and its token (assessment);
+//                              without them the job lets the rules decide
 //   WORKER_CONCURRENCY         tasks of each type run at a time (default 2)
 //   WORKER_POLL_INTERVAL_MS    between polls when idle (default 500)
 //   WORKER_DRAIN_SECONDS       on stop, how long to wait for work in flight
@@ -28,7 +37,7 @@
 // be lost, after a finished job: the workflow then fails and is asked again.
 import { createConductorClient, TaskManager } from "@io-orkes/conductor-javascript";
 
-import { bearerClient } from "./http.mjs";
+import { bearerClient, client, fineractClient } from "./http.mjs";
 import { loadDefinitions } from "./setup.mjs";
 
 const NAME = /^[a-z]+$/;
@@ -59,6 +68,23 @@ function required(env, key) {
 /** The clients a job may ask for (its `needs`), built from the environment, bound to a task's deadline. */
 export const CLIENTS = {
   los: (env, signal) => bearerClient(required(env, "LOS_URL"), required(env, "LOS_TOKEN"), { signal }),
+  fineract: (env, signal) => fineractClient(required(env, "FINERACT_URL"), {
+    username: required(env, "FINERACT_USERNAME"),
+    password: required(env, "FINERACT_PASSWORD"),
+    tenant: env.FINERACT_TENANT || "default",
+    officeId: Number(env.FINERACT_OFFICE_ID || 1),
+    productShortName: env.FINERACT_PRODUCT_SHORT_NAME || "AGPL",
+    skipTlsVerify: env.FINERACT_SKIP_TLS_VERIFY === "true",
+    signal,
+  }),
+  // What the OpenFn jobs read from the "ollama" credential: the server and the vision model
+  ollama: (env, signal) => Object.assign(client(required(env, "OLLAMA_URL"), { signal }),
+    { visionModel: required(env, "OLLAMA_VISION_MODEL") }),
+  // The "agent-decision" credential: { url, token }. Optional, as for the OpenFn
+  // job: without it the rules decide. The job sends the token itself (its
+  // Authorization header), so the client adds none
+  agent: (env, signal) => Object.assign(env.AGENT_DECISION_URL ? client(env.AGENT_DECISION_URL, { signal }) : {},
+    { url: env.AGENT_DECISION_URL || "", token: env.AGENT_DECISION_TOKEN || "" }),
 };
 
 /** The context a job's task gets: the clients it needs, and nothing else, bound to the task's deadline. */
