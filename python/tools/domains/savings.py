@@ -5,6 +5,7 @@
 
 
 import logging
+from datetime import date
 from typing import Optional
 
 from langchain_core.tools import tool
@@ -142,21 +143,62 @@ def _payment_type_required(action: str) -> dict:
             "payment_types": options}
 
 
+def _deposit_business_date() -> dict:
+    """Resolve the deposit's date using the same adapter/tenant as the write.
+
+    Return ``{"date": "YYYY-MM-DD"}`` for a valid configured business date, or an
+    error sentinel without making a deposit. Preserve lookup errors. A 404 alone
+    does not prove disabled mode: check the named configuration before reporting
+    it as disabled. Until a disabled-mode fallback is agreed, that mode also
+    blocks implicit deposits. Never fall back to the host clock or cache a date.
+    """
+    response = fineract_client.execute_get("businessdate/BUSINESS_DATE")
+    if isinstance(response, dict) and "error" in response:
+        if response.get("status_code") == 404:
+            configuration = fineract_client.execute_get("configurations/name/enable-business-date")
+            if isinstance(configuration, dict) and "error" not in configuration and configuration.get("enabled") is False:
+                return {
+                    **response,
+                    "error": "Fineract business dates are disabled; an implicit savings deposit was not made. "
+                             "A configured business date is required.",
+                }
+        return response
+
+    value = response.get("date") if isinstance(response, dict) else None
+    try:
+        if isinstance(value, list) and len(value) == 3 and all(type(part) is int for part in value):
+            resolved = date(*value)
+        elif isinstance(value, str):
+            resolved = date.fromisoformat(value)
+        else:
+            raise ValueError("Missing business date")
+    except (ValueError, OverflowError):
+        return {"error": "Fineract returned an invalid business date; an implicit savings deposit was not made."}
+    return {"date": resolved.isoformat()}
+
+
 @tool
 def deposit_savings(account_id: int, amount: float, payment_type_id: Optional[int] = None):
     """Answers: 'Deposit $500 into this savings account'
     Fineract requires a payment type on a deposit, and payment types are tenant-specific, so
-    payment_type_id has to be the id of one this tenant actually has."""
+    payment_type_id has to be the id of one this tenant actually has.
+    The implicit transaction date comes from this tenant's configured Fineract
+    business date. Disabled mode, lookup failures and invalid dates make no
+    deposit; no host-clock fallback is used. Returns the deposit response or an
+    error sentinel (with status_code when supplied by the adapter).
+    """
     # The amount is financial data; log the action, never the value.
     logger.info(f"[Tool] Depositing into Savings Account #{account_id}...")
     if payment_type_id is None:
         return _payment_type_required("deposit")
-    today = get_fineract_today()
+    business_date = _deposit_business_date()
+    if "error" in business_date:
+        return business_date
 
     payload = {
-        "transactionDate": today,
+        "transactionDate": business_date["date"],
         "transactionAmount": amount,
-        "dateFormat": "dd MMMM yyyy",
+        "dateFormat": "yyyy-MM-dd",
         "locale": "en",
         "paymentTypeId": payment_type_id
     }

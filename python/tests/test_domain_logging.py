@@ -56,7 +56,9 @@ def test_sensitive_values_stay_out_of_the_logs(caplog: pytest.LogCaptureFixture)
     with patch.object(fineract_client, "execute_post", return_value={"resourceId": 1}):
         with caplog.at_level(logging.INFO):
             clients.create_client.func(firstname="Asha", lastname="Kiran", office_id=1)
-    with patch.object(fineract_client, "execute_post", return_value={"resourceId": 2}):
+    with patch.object(fineract_client, "execute_get", return_value={"date": [2026, 12, 7]}), patch.object(
+        fineract_client, "execute_post", return_value={"resourceId": 2}
+    ):
         with caplog.at_level(logging.INFO):
             savings.deposit_savings.func(account_id=9, amount=amount, payment_type_id=1)
 

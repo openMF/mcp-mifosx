@@ -163,6 +163,8 @@ def contract_violations(operation_name: str, endpoint: str, payload: Dict[str, A
 def _fake_fineract_get(endpoint: str, params: Optional[Dict[str, Any]] = None) -> Any:
     """Answers the look-ups the tools make before they write."""
     path = endpoint.split("?")[0]
+    if path == "businessdate/BUSINESS_DATE":
+        return {"date": [2026, 10, 15]}
     if re.fullmatch(r"loans/\d+", path):
         return {"id": 3, "status": {"value": "Active"}}
     if re.fullmatch(r"savingsaccounts/\d+", path):

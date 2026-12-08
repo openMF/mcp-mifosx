@@ -66,8 +66,8 @@ def test_deposit_without_a_payment_type_lists_the_options_and_deposits_nothing()
 
 
 def test_deposit_with_a_payment_type_sends_it() -> None:
-    with patch.object(mcp_server.get_savings_account, "func", return_value=ACTIVE_SAVINGS), patch(
-        "tools.domains.savings.get_fineract_today", return_value="15 October 2026"
+    with patch.object(mcp_server.get_savings_account, "func", return_value=ACTIVE_SAVINGS), patch.object(
+        fineract_client, "execute_get", return_value={"date": [2026, 10, 15]}
     ), patch.object(fineract_client, "execute_post", return_value={"resourceId": 5}) as post:
         assert _call(mcp_server.deposit, accountId=7, amount=100, paymentTypeId=4) == {"resourceId": 5}
     endpoint, payload = post.call_args.args

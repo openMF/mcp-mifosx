@@ -214,6 +214,21 @@ All tools are registered in `mcp_server.py` with `@mcp.tool()` and are discovera
 | `apply_savings_fee`        | Apply a charge to a savings account        |
 | `calc_post_interest`       | Post accrued interest to a savings account |
 
+Direct Python savings deposits resolve their implicit date from
+`GET /businessdate/BUSINESS_DATE` using the deposit's configured tenant and
+credentials. A payment type must be supplied, and the caller needs access
+to the business-date endpoint. The date is sent as ISO `yyyy-MM-dd`; no date is
+cached or taken from the MCP host's clock. A lookup failure or invalid date
+prevents the deposit and returns an error.
+
+**Open disabled-mode decision:** the gateway's calendar fallback has not been
+adopted for direct Python deposits. A 404 triggers a configuration read of
+`configurations/name/enable-business-date`; only `enabled: false` confirms that
+business dates are disabled. This local implementation then refuses the implicit
+deposit pending an agreed fallback policy. An absent or inaccessible configuration
+preserves the original lookup failure. It never silently falls back to the host
+date. This changes behavior for deployments without configured business dates.
+
 ### 🏢 Staff & Offices (4 tools)
 
 | Tool               | Description                       |
