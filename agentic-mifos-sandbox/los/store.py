@@ -124,6 +124,10 @@ SCHEMA = (
     )
     """,
     "CREATE INDEX IF NOT EXISTS opportunity_registration_claims_opportunity ON opportunity_registration_claims (opportunity_id)",
+    # Whether the claim's run still writes to Fineract: one run at a time does. A run that failed
+    # once its loan application may exist keeps its claim (keep_registration), which still holds
+    # the opportunity but lets a run asked again claim it. Added to a table made before it.
+    "ALTER TABLE opportunity_registration_claims ADD COLUMN IF NOT EXISTS running boolean NOT NULL DEFAULT true",
 )
 # A document without its image, for listings and replies.
 DOCUMENT_COLUMNS = ("id, opportunity_id, kind, content_type, size, sha256, uploaded_at, uploaded_by,"
@@ -387,17 +391,27 @@ def _latest_claim(con, opportunity_id):
 
 def claim_registration(con, opportunity_id, seconds: int, actor: str) -> tuple[uuid.UUID, dict]:
     """Claims a qualified opportunity for one registration run, before it writes to Fineract: while
-    any run's claim is live, the stage and the fields registration compares may not change. Each run
-    has its own claim, ended by recording the registration (every claim), by the run releasing it,
-    or after `seconds` (a run that died). Returns the claim's id and the opportunity."""
+    any run's claim is live, the stage and the fields registration compares may not change. One run
+    writes at a time: while another run's claim is live and running, the claim is refused (409), so
+    two runs never write the same client, document, loan application and note. A kept claim (a run
+    that failed once its loan application may exist) does not refuse it. Each run has its own claim,
+    ended by recording the registration (every claim), by the run releasing it, or after `seconds`
+    (a run that died). Returns the claim's id and the opportunity."""
     claim_id = uuid.uuid4()
     with _transaction(con):
         row = _locked(con, opportunity_id)
         rules.check_open(row["stage"])
         rules.check_registration(row["stage"])
         # From the clock once the row is locked, not the transaction's start (now()): a wait for the
-        # lock must not shorten the claim
-        until = con.run("SELECT clock_timestamp()")[0][0] + datetime.timedelta(seconds=seconds)
+        # lock must not shorten the claim, nor count a claim that ended during the wait as live
+        clock = con.run("SELECT clock_timestamp()")[0][0]
+        running = con.run("SELECT max(claimed_until) FROM opportunity_registration_claims"
+                          " WHERE opportunity_id = :id AND running AND claimed_until > :clock",
+                          id=opportunity_id, clock=clock)[0][0]
+        if running is not None:
+            raise rules.Conflict("another registration of this opportunity is under way, until "
+                                 f"{running.astimezone(datetime.timezone.utc):%H:%M:%S} UTC or until it finishes")
+        until = clock + datetime.timedelta(seconds=seconds)
         con.run("INSERT INTO opportunity_registration_claims (id, opportunity_id, claimed_until) VALUES (:id, :opportunity_id, :until)",
                 id=claim_id, opportunity_id=opportunity_id, until=until)
         row = _set(con, opportunity_id, {"registration_claimed_until": _latest_claim(con, opportunity_id)})
@@ -416,6 +430,22 @@ def release_registration(con, opportunity_id, claim_id: uuid.UUID, reason_code: 
             return row
         row = _set(con, opportunity_id, {"registration_claimed_until": _latest_claim(con, opportunity_id)})
         _event(con, opportunity_id, actor, "registration_released", {"reason_code": reason_code} if reason_code else {})
+    return row
+
+
+def keep_registration(con, opportunity_id, claim_id: uuid.UUID, reason_code: str | None, actor: str) -> dict:
+    """Keeps one run's claim when it failed once its loan application may exist in Fineract: the claim
+    still holds the opportunity until it expires or a registration is recorded, but its run no longer
+    writes, so a run asked again may claim it, reuse the loan and record it. An unknown, released,
+    expired or already kept claim changes nothing."""
+    with _transaction(con):
+        row = _locked(con, opportunity_id)
+        kept = con.run("UPDATE opportunity_registration_claims SET running = false WHERE id = :id"
+                       " AND opportunity_id = :opportunity_id AND running AND claimed_until > now() RETURNING id",
+                       id=claim_id, opportunity_id=opportunity_id)
+        if not kept:
+            return row
+        _event(con, opportunity_id, actor, "registration_kept", {"reason_code": reason_code} if reason_code else {})
     return row
 
 
