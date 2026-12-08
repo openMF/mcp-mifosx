@@ -145,10 +145,18 @@ class FineractAdapter:
         """Parse a 2xx Fineract response without misreporting empty bodies as network errors.
 
         A ``204 No Content`` or empty 2xx body returns ``{}`` so callers keep
-        receiving a ``dict`` without hitting ``JSONDecodeError``. Non-empty,
-        non-JSON 2xx bodies return a structured error with ``status_code``.
+        receiving a ``dict`` without hitting ``JSONDecodeError``. Non-2xx final
+        responses (e.g. an empty ``302`` without ``Location``, which
+        ``raise_for_status()`` does not reject) and non-empty, non-JSON 2xx
+        bodies return a structured error with ``status_code``.
         """
-        if response.status_code == 204 or response.content == b"":
+        status_code = response.status_code
+        if isinstance(status_code, int) and not isinstance(status_code, bool) and not (200 <= status_code < 300):
+            return {
+                "error": self._parse_fineract_error(response),
+                "status_code": status_code,
+            }
+        if status_code == 204 or response.content == b"":
             return {}
         try:
             return response.json()
@@ -156,8 +164,8 @@ class FineractAdapter:
             if isinstance(response.text, str) and not response.text.strip():
                 return {}
             return {
-                "error": f"Invalid JSON response from Fineract (HTTP {response.status_code})",
-                "status_code": response.status_code,
+                "error": f"Invalid JSON response from Fineract (HTTP {status_code})",
+                "status_code": status_code,
             }
 
     def _request(

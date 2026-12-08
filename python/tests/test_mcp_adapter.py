@@ -107,6 +107,18 @@ def test_session_reused_on_same_thread_and_isolated_across_threads(adapter: Fine
     assert other is not s1
 
 
+@pytest.mark.parametrize("status_code", [302, 304])
+@pytest.mark.parametrize("method", ["get", "post", "put", "delete", "multipart"])
+def test_non_2xx_empty_response_returns_error_not_success(
+    adapter: FineractAdapter, method: str, status_code: int
+) -> None:
+    resp = _make_response(status_code, b"")
+    with patch.object(adapter._get_session(), "request", return_value=resp):
+        result = _invoke(adapter, method)
+    assert result["status_code"] == status_code
+    assert "error" in result
+
+
 def test_http_error_and_connection_error_contracts_preserved(adapter: FineractAdapter) -> None:
     err_resp = _make_response(404, b'{"developerMessage": "Client not found"}')
     http_err = requests.exceptions.HTTPError("404 Client Error", response=err_resp)
