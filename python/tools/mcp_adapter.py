@@ -15,7 +15,9 @@ import io
 import logging
 import math
 import os
+import threading
 from typing import Any, Optional, Union
+from urllib.parse import urlsplit
 
 import requests
 from dotenv import load_dotenv
@@ -44,7 +46,7 @@ class FineractAdapter:
 
     def __init__(self):
         """Configure the Fineract endpoint, credentials and timeouts."""
-        self.base_url = os.getenv("MIFOSX_BASE_URL")
+        self.base_url = (os.getenv("MIFOSX_BASE_URL") or "").strip().rstrip("/")
         self.tenant_id = os.getenv("MIFOSX_TENANT_ID", "default")
         self.username = os.getenv("MIFOSX_USERNAME")
         self.password = os.getenv("MIFOSX_PASSWORD")
@@ -52,6 +54,7 @@ class FineractAdapter:
             self._timeout_seconds("MIFOSX_CONNECT_TIMEOUT_SECONDS", DEFAULT_CONNECT_TIMEOUT),
             self._timeout_seconds("MIFOSX_READ_TIMEOUT_SECONDS", DEFAULT_READ_TIMEOUT),
         )
+        self._thread_local = threading.local()
 
         # Default to False (secure) - SSL verification enabled by default
         # Set MIFOSX_SKIP_TLS_VERIFY=true only for local dev with self-signed certs
@@ -62,6 +65,25 @@ class FineractAdapter:
             requests.packages.urllib3.disable_warnings(
                 requests.packages.urllib3.exceptions.InsecureRequestWarning
             )
+
+    def _get_session(self) -> requests.Session:
+        """Return a thread-local ``requests.Session`` for connection reuse."""
+        session = getattr(self._thread_local, "session", None)
+        if session is None:
+            session = requests.Session()
+            self._thread_local.session = session
+        return session
+
+    def _build_url(self, endpoint: str) -> str:
+        """Validate ``self.base_url`` and join it with ``endpoint``."""
+        base = (self.base_url or "").strip().rstrip("/")
+        if not base:
+            raise ValueError("MIFOSX_BASE_URL is not configured")
+        parsed = urlsplit(base)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise ValueError(f"MIFOSX_BASE_URL must be an http or https URL, got {base!r}")
+        clean_endpoint = endpoint.lstrip("/")
+        return f"{base}/{clean_endpoint}" if clean_endpoint else base
 
     @staticmethod
     def _timeout_seconds(name: str, default: float) -> float:
@@ -119,17 +141,67 @@ class FineractAdapter:
 
         return f"Error {response.status_code}: {response.text}"
 
-    def execute_get(self, endpoint: str, params: dict = None):
-        """Executes a standard GET request."""
-        url = f"{self.base_url}/{endpoint}"
-        logger.info(f"Executing GET: {url}")
+    def _parse_success_response(self, response: requests.Response) -> Any:
+        """Parse a 2xx Fineract response without misreporting empty bodies as network errors.
+
+        A ``204 No Content`` or empty 2xx body returns ``{}`` so callers keep
+        receiving a ``dict`` without hitting ``JSONDecodeError``. Non-empty,
+        non-JSON 2xx bodies return a structured error with ``status_code``.
+        """
+        if response.status_code == 204 or response.content == b"":
+            return {}
         try:
-            response = requests.get(
-                url, headers=self._get_headers(), auth=(self.username, self.password),
-                params=params, verify=self.verify_ssl, timeout=self.timeout
+            return response.json()
+        except (requests.exceptions.JSONDecodeError, ValueError):
+            if isinstance(response.text, str) and not response.text.strip():
+                return {}
+            return {
+                "error": f"Invalid JSON response from Fineract (HTTP {response.status_code})",
+                "status_code": response.status_code,
+            }
+
+    def _request(
+        self,
+        method: str,
+        endpoint: str,
+        *,
+        params: Optional[dict] = None,
+        json_payload: Any = None,
+        data: Any = None,
+        files: Any = None,
+        include_content_type: bool = True,
+    ) -> Any:
+        """Execute an HTTP request against Fineract with shared logging and error handling."""
+        try:
+            url = self._build_url(endpoint)
+        except ValueError as e:
+            return {"error": str(e)}
+
+        logger.info("Executing %s: %s", method, url)
+        if method in ("POST", "PUT") and json_payload is not None:
+            # Field names only: payloads carry client names, phone numbers and ID
+            # document numbers, which must not end up in the server logs
+            logger.info("Payload fields: %s", ", ".join(sorted(json_payload)) if isinstance(json_payload, dict) else "-")
+
+        headers = self._get_headers()
+        if not include_content_type:
+            headers.pop("Content-Type", None)
+
+        try:
+            response = self._get_session().request(
+                method,
+                url,
+                headers=headers,
+                auth=(self.username, self.password),
+                params=params,
+                json=json_payload,
+                data=data,
+                files=files,
+                verify=self.verify_ssl,
+                timeout=self.timeout,
             )
             response.raise_for_status()
-            return response.json()
+            return self._parse_success_response(response)
         except requests.exceptions.RequestException as e:
             if e.response is not None:
                 # Carry the HTTP status alongside the message: without it, a
@@ -144,33 +216,13 @@ class FineractAdapter:
                 }
             return {"error": f"Connection failed: {str(e)}"}
 
+    def execute_get(self, endpoint: str, params: Optional[dict] = None):
+        """Executes a standard GET request."""
+        return self._request("GET", endpoint, params=params)
+
     def execute_post(self, endpoint: str, payload: dict):
         """Executes a POST request (for creating records)."""
-        url = f"{self.base_url}/{endpoint}"
-        logger.info(f"Executing POST: {url}")
-        # Field names only: payloads carry client names, phone numbers and ID
-        # document numbers, which must not end up in the server logs
-        logger.info("Payload fields: %s", ", ".join(sorted(payload)) if isinstance(payload, dict) else "-")
-        try:
-            response = requests.post(
-                url, headers=self._get_headers(), auth=(self.username, self.password),
-                json=payload, verify=self.verify_ssl, timeout=self.timeout
-            )
-            response.raise_for_status()
-            return response.json()
-        except requests.exceptions.RequestException as e:
-            if e.response is not None:
-                # Carry the HTTP status alongside the message: without it, a
-                # 503 that happens to say "not available" is indistinguishable
-                # from a genuine 404 and gets reported as "not found".
-                # Named status_code, not status: Fineract payloads carry
-                # `status` as an object, and wrappers call
-                # .get("status", {}).get("value", "") on them.
-                return {
-                    "error": self._parse_fineract_error(e.response),
-                    "status_code": e.response.status_code,
-                }
-            return {"error": f"Connection failed: {str(e)}"}
+        return self._request("POST", endpoint, json_payload=payload)
 
     def execute_multipart(
         self, endpoint: str, form: dict, file: Union[str, bytes], filename: Optional[str] = None
@@ -193,80 +245,27 @@ class FineractAdapter:
         Everything else (tenant header, auth, timeout, TLS behaviour, error
         shape) matches the other executors.
         """
-        url = f"{self.base_url}/{endpoint}"
-        headers = self._get_headers()
-        headers.pop("Content-Type", None)
-        try:
-            if isinstance(file, (bytes, bytearray)):
-                file_obj: Any = io.BytesIO(bytes(file))
-                upload_name = filename or "capture"
-            else:
-                file_obj = file
-                upload_name = filename or os.path.basename(file)
-            response = requests.post(
-                url, headers=headers, auth=(self.username, self.password),
-                data=form, files={"file": (upload_name, file_obj)},
-                verify=self.verify_ssl, timeout=self.timeout
-            )
-            response.raise_for_status()
-            return response.json()
-        except requests.exceptions.RequestException as e:
-            if e.response is not None:
-                return {
-                    "error": self._parse_fineract_error(e.response),
-                    "status_code": e.response.status_code,
-                }
-            return {"error": f"Connection failed: {str(e)}"}
+        if isinstance(file, (bytes, bytearray)):
+            file_obj: Any = io.BytesIO(bytes(file))
+            upload_name = filename or "capture"
+        else:
+            file_obj = file
+            upload_name = filename or os.path.basename(file)
+        return self._request(
+            "POST",
+            endpoint,
+            data=form,
+            files={"file": (upload_name, file_obj)},
+            include_content_type=False,
+        )
 
     def execute_put(self, endpoint: str, payload: dict):
         """Executes a PUT request (for updating records)."""
-        url = f"{self.base_url}/{endpoint}"
-        logger.info(f"Executing PUT: {url}")
-        try:
-            response = requests.put(
-                url, headers=self._get_headers(), auth=(self.username, self.password),
-                json=payload, verify=self.verify_ssl, timeout=self.timeout
-            )
-            response.raise_for_status()
-            return response.json()
-        except requests.exceptions.RequestException as e:
-            if e.response is not None:
-                # Carry the HTTP status alongside the message: without it, a
-                # 503 that happens to say "not available" is indistinguishable
-                # from a genuine 404 and gets reported as "not found".
-                # Named status_code, not status: Fineract payloads carry
-                # `status` as an object, and wrappers call
-                # .get("status", {}).get("value", "") on them.
-                return {
-                    "error": self._parse_fineract_error(e.response),
-                    "status_code": e.response.status_code,
-                }
-            return {"error": f"Connection failed: {str(e)}"}
+        return self._request("PUT", endpoint, json_payload=payload)
 
     def execute_delete(self, endpoint: str):
         """Executes a DELETE request (for closing/withdrawing records)."""
-        url = f"{self.base_url}/{endpoint}"
-        logger.info(f"Executing DELETE: {url}")
-        try:
-            response = requests.delete(
-                url, headers=self._get_headers(), auth=(self.username, self.password),
-                verify=self.verify_ssl, timeout=self.timeout
-            )
-            response.raise_for_status()
-            return response.json()
-        except requests.exceptions.RequestException as e:
-            if e.response is not None:
-                # Carry the HTTP status alongside the message: without it, a
-                # 503 that happens to say "not available" is indistinguishable
-                # from a genuine 404 and gets reported as "not found".
-                # Named status_code, not status: Fineract payloads carry
-                # `status` as an object, and wrappers call
-                # .get("status", {}).get("value", "") on them.
-                return {
-                    "error": self._parse_fineract_error(e.response),
-                    "status_code": e.response.status_code,
-                }
-            return {"error": f"Connection failed: {str(e)}"}
+        return self._request("DELETE", endpoint)
 
 
 # Initialize the global, stateless adapter instance

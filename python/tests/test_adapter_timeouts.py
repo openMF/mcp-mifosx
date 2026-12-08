@@ -17,6 +17,7 @@ def adapter(monkeypatch):
     monkeypatch.delenv("MIFOSX_CONNECT_TIMEOUT_SECONDS", raising=False)
     monkeypatch.delenv("MIFOSX_READ_TIMEOUT_SECONDS", raising=False)
     result = FineractAdapter()
+    result.base_url = "https://example.test/fineract-provider/api/v1"
     result.username = "test-user"
     result.password = "test-password"
     return result
@@ -27,8 +28,9 @@ def test_requests_receive_connect_and_read_timeouts(adapter, method):
     response = Mock()
     response.json.return_value = {"resourceId": 1}
     args = ("clients", {}) if method in ("post", "put") else ("clients",)
-    with patch(f"tools.mcp_adapter.requests.{method}", return_value=response) as request:
+    with patch("tools.mcp_adapter.requests.Session.request", return_value=response) as request:
         assert getattr(adapter, f"execute_{method}")(*args) == {"resourceId": 1}
+    assert request.call_args.args[0] == method.upper()
     assert request.call_args.kwargs["timeout"] == (10, 60)
     request.assert_called_once()
 

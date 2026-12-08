@@ -18,12 +18,13 @@ def test_search_preserves_name_and_client_filter(name):
     response = Mock()
     response.json.return_value = [{"entityId": 42}]
     with patch.object(fineract_client, "base_url", "https://example.test/fineract-provider/api/v1"), patch(
-        "tools.mcp_adapter.requests.get", return_value=response
-    ) as get:
+        "tools.mcp_adapter.requests.Session.request", return_value=response
+    ) as request:
         assert search_clients_by_name.func(name) == [{"entityId": 42}]
 
-    args, kwargs = get.call_args
-    prepared = requests.Request("GET", args[0], params=kwargs["params"]).prepare()
+    args, kwargs = request.call_args
+    assert args[0] == "GET"
+    prepared = requests.Request("GET", args[1], params=kwargs["params"]).prepare()
     url = urlsplit(prepared.url)
     assert url.path.endswith("/search")
     assert url.fragment == ""
