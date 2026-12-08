@@ -17,6 +17,7 @@ new · contacting · qualifying · documents · assessing · pre_approved · qua
 ```
 
 - An opportunity moves between the stages from `new` to `qualified` in either direction; whether it should is for the eligibility rules to decide. Every move is recorded.
+- A move may carry `compared`: the opportunity as the decision to move it read it (its stage, CURP, name, phone, amount, currency, term and productive use). The move is then refused (`409`, naming what changed) if any of it changed since, by an edit or another move, so a decision is never applied to data it did not see. The eligibility workflow's moves must carry it (`422` without).
 - `paused` and `discarded` need a `reason_code` (a lowercase name such as `not_interested`, `no_response`, `duplicate`). Resuming clears the reason.
 - `registered` comes only from `qualified`, through the registration endpoint, with both Fineract ids. `registered` and `discarded` are final: no more moves, edits or consents.
 - While registration holds its claim, no move is allowed, by anyone (see Registration's claim).
@@ -65,7 +66,7 @@ Consent is the client's act. Bureau, SAT and contact consent are recorded by `PO
 | `GET /opportunities?stage=&phone=&national_id=&external_id=&limit=` | Search, newest first (at most 200) |
 | `GET /opportunities/{id}` | One opportunity |
 | `PATCH /opportunities/{id}` | Edit the applicant and loan fields; `null` clears a field |
-| `POST /opportunities/{id}/stage` | `{stage, reason_code, reason_note}` |
+| `POST /opportunities/{id}/stage` | `{stage, reason_code, reason_note, compared}`; with `compared` (the opportunity as the decision read it), refused (`409`) if any of it changed since. Required for `eligibility` |
 | `POST /opportunities/{id}/consents/{kind}` | Record a consent |
 | `POST /opportunities/{id}/opt-out` | Stop contact |
 | `POST /opportunities/{id}/registration/claim` | Claim a `qualified` opportunity before writing to Fineract: `{claim_id, claimed_until, opportunity}` (see Registration's claim) |
@@ -104,7 +105,7 @@ Each caller has its own token, `LOS_<CALLER>_TOKEN` in the sandbox's `.env` (mad
 | Caller | Token | May |
 |---|---|---|
 | `intake` | `LOS_INTAKE_TOKEN`, in the OpenFn credential `los` | Record leads (`POST /opportunities/intake`) only: it can read no other opportunity and move none |
-| `eligibility` | `LOS_ELIGIBILITY_TOKEN`, in the OpenFn credential `los-eligibility` | Read one opportunity, and move it from `qualifying` to `documents` or `paused` |
+| `eligibility` | `LOS_ELIGIBILITY_TOKEN`, in the OpenFn credential `los-eligibility` | Read one opportunity, and move it from `qualifying` to `documents` or `paused`, with what its decision read (`compared`) |
 | `identity` | `LOS_IDENTITY_TOKEN`, in the OpenFn credential `los-identity` | Read an opportunity, list its documents and read their images, record a check, and move it from `documents` to `assessing` or `paused` |
 | `registration` | `LOS_REGISTRATION_TOKEN`, in the OpenFn credential `los-registration` | Read an opportunity, list its documents and read their images, read its audit trail, claim a `qualified` one and release the claim, and register it |
 | `assessment` | `LOS_ASSESSMENT_TOKEN`, in the OpenFn credential `los-assessment` | Read an opportunity and record its assessment, whose only move is from `assessing` to `paused` |

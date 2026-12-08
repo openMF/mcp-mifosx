@@ -501,19 +501,28 @@ def qualifying(client):
     return opportunity
 
 
+COMPARED = ("stage", "national_id", "full_name", "phone", "requested_amount", "currency", "term_months", "productive_use")
+
+
+def as_read(client, opportunity):
+    """The opportunity's fields a stage move's `compared` holds, as they are now."""
+    now = client.get(f"/opportunities/{opportunity['id']}").json()
+    return {field: now[field] for field in COMPARED}
+
+
 def test_eligibility_reads_and_moves_a_qualifying_opportunity_on(client, eligibility):
     opportunity = qualifying(client)
     response = client.get(f"/opportunities/{opportunity['id']}", headers=eligibility)
     assert response.status_code == 200
     assert response.json()["stage"] == "qualifying"
-    assert move(client, opportunity, "documents", headers=eligibility).status_code == 200
+    assert move(client, opportunity, "documents", headers=eligibility, compared=as_read(client, opportunity)).status_code == 200
     assert events(client, opportunity)[-1]["actor"] == "eligibility"
 
 
 def test_eligibility_pauses_with_a_reason(client, eligibility):
     opportunity = qualifying(client)
     response = move(client, opportunity, "paused", headers=eligibility, reason_code="amount_out_of_range",
-                    reason_note="amount 150000.00 above the product's 100000")
+                    reason_note="amount 150000.00 above the product's 100000", compared=as_read(client, opportunity))
     assert response.status_code == 200
     assert (response.json()["stage"], response.json()["reason_code"]) == ("paused", "amount_out_of_range")
 
@@ -528,10 +537,76 @@ def test_eligibility_may_make_no_other_move(client, eligibility, stage, target, 
     opportunity = create(client)
     if stage != "new":
         move(client, opportunity, stage)
-    response = move(client, opportunity, target, headers=eligibility, **reason)
+    response = move(client, opportunity, target, headers=eligibility, compared=as_read(client, opportunity), **reason)
     assert response.status_code == 403
     assert response.json()["detail"] == "eligibility may only move an opportunity from qualifying to documents or paused"
     assert client.get(f"/opportunities/{opportunity['id']}").json()["stage"] == stage
+
+
+def test_eligibility_must_send_what_it_read(client, eligibility):
+    opportunity = qualifying(client)
+    response = move(client, opportunity, "documents", headers=eligibility)
+    assert response.status_code == 422
+    assert response.json()["detail"] == "eligibility must send compared: the opportunity as its decision read it"
+    assert client.get(f"/opportunities/{opportunity['id']}").json()["stage"] == "qualifying"
+
+
+@pytest.mark.parametrize("edit", [
+    {"requested_amount": 150000},
+    {"currency": "USD"},
+    {"term_months": 24},
+    {"national_id": "GOMA850101HDFRRN09"},
+    {"full_name": "Ana María López"},
+    {"phone": "5598765432"},
+    {"productive_use": "A delivery van"},
+])
+def test_a_move_on_what_changed_since_it_was_read_is_refused(client, eligibility, edit):
+    opportunity = qualifying(client)
+    read = as_read(client, opportunity)
+    assert client.patch(f"/opportunities/{opportunity['id']}", json=edit).status_code == 200
+    response = move(client, opportunity, "documents", headers=eligibility, compared=read)
+    assert response.status_code == 409
+    assert response.json()["detail"] == f"the opportunity's {next(iter(edit))} changed since it was read"
+    assert client.get(f"/opportunities/{opportunity['id']}").json()["stage"] == "qualifying"
+    assert [e["actor"] for e in events(client, opportunity)].count("eligibility") == 0
+
+
+def test_the_refusal_names_every_field_that_changed(client, eligibility):
+    opportunity = qualifying(client)
+    read = as_read(client, opportunity)
+    client.patch(f"/opportunities/{opportunity['id']}", json={"term_months": 24, "requested_amount": 150000})
+    response = move(client, opportunity, "paused", headers=eligibility, reason_code="needs_review", compared=read)
+    assert response.json()["detail"] == "the opportunity's requested_amount and term_months changed since it was read"
+
+
+def test_a_second_eligibility_move_sees_the_stage_changed_not_a_forbidden_move(client, eligibility):
+    opportunity = qualifying(client)
+    read = as_read(client, opportunity)
+    assert move(client, opportunity, "documents", headers=eligibility, compared=read).status_code == 200
+    response = move(client, opportunity, "documents", headers=eligibility, compared=read)
+    assert (response.status_code, response.json()["detail"]) == (409, "the opportunity's stage changed since it was read")
+    assert [e["actor"] for e in events(client, opportunity)].count("eligibility") == 1
+
+
+def test_an_amount_is_compared_as_a_number(client, eligibility):
+    opportunity = qualifying(client)
+    read = {**as_read(client, opportunity), "requested_amount": "15000"}
+    assert move(client, opportunity, "documents", headers=eligibility, compared=read).status_code == 200
+
+
+def test_an_officer_may_move_with_or_without_compared(client):
+    opportunity = qualifying(client)
+    stale = {**as_read(client, opportunity), "term_months": 6}
+    assert move(client, opportunity, "contacting", compared=stale).status_code == 409
+    assert move(client, opportunity, "contacting", compared=as_read(client, opportunity)).status_code == 200
+    assert move(client, opportunity, "qualifying").status_code == 200
+
+
+def test_compared_takes_only_what_a_decision_reads(client, eligibility):
+    opportunity = qualifying(client)
+    response = move(client, opportunity, "documents", headers=eligibility,
+                    compared={**as_read(client, opportunity), "email": None})
+    assert response.status_code == 422
 
 
 def test_eligibility_may_not_search_create_edit_consent_opt_out_register_or_read_events(client, eligibility):
