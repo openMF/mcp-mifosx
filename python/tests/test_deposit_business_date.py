@@ -11,6 +11,7 @@ from contextlib import contextmanager
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
+import pytest
 import requests
 
 from tools import utils
@@ -19,7 +20,8 @@ from tools.mcp_adapter import fineract_client
 
 
 @contextmanager
-def _transport(business_date, status=200, configuration=None, configuration_status=200, tenant="tenant-a", post_status=200):
+def _transport(business_date, status=200, configuration=None, configuration_status=200, tenant="tenant-a", post_status=200,
+               template=None, template_status=200):
     """Intercept all prepared HTTP requests and supply date/configuration fixtures.
 
     A null status simulates a transport timeout. Yield captured requests so tests
@@ -41,6 +43,11 @@ def _transport(business_date, status=200, configuration=None, configuration_stat
         elif request.method == "GET" and path.endswith("/configurations/name/enable-business-date"):
             response.status_code = configuration_status
             body = configuration if configuration_status == 200 else {"developerMessage": "Configuration lookup failed"}
+        elif request.method == "GET" and path.endswith("/savingsaccounts/8/transactions/template"):
+            if template_status is None:
+                raise requests.exceptions.Timeout("Synthetic template timeout")
+            response.status_code = template_status
+            body = template if template_status == 200 else {"developerMessage": "Template lookup failed"}
         else:
             assert request.method == "POST"
             assert path.endswith("/savingsaccounts/8/transactions")
@@ -98,13 +105,62 @@ def test_deposit_dates_are_not_shared_across_tenants():
         assert json.loads(captured[-1].body)["transactionDate"] == day
 
 
-def test_confirmed_disabled_business_dates_block_implicit_deposit():
-    """Until a fallback is agreed, confirmed disabled mode must not guess a date."""
-    with _transport(None, status=404, configuration={"enabled": False}) as captured:
+@pytest.mark.parametrize("template_date", ([2026, 12, 7], "2026-12-07"))
+def test_confirmed_disabled_business_dates_use_fineract_template_date(template_date):
+    """Disabled tenants use Fineract's date, preserving payment type and tenant/auth."""
+    with _transport(None, status=404, configuration={"enabled": False}, template={"date": template_date}) as captured, patch(
+        "tools.domains.savings.get_fineract_today", side_effect=AssertionError("Host clock used")
+    ):
         result = deposit_savings.func(8, 10.25, payment_type_id=4)
-    assert [r.method for r in captured] == ["GET", "GET"]
-    assert "disabled" in result["error"]
-    assert "not made" in result["error"]
+    assert result == {"resourceId": 123}
+    assert [r.method for r in captured] == ["GET", "GET", "GET", "POST"]
+    assert captured[2].url.endswith("/savingsaccounts/8/transactions/template")
+    assert all(r.headers["Fineract-Platform-TenantId"] == "tenant-a" for r in captured)
+    assert all(r.headers["Authorization"] == captured[-1].headers["Authorization"] for r in captured)
+    assert json.loads(captured[-1].body) == {
+        "transactionDate": "2026-12-07", "transactionAmount": 10.25,
+        "dateFormat": "yyyy-MM-dd", "locale": "en", "paymentTypeId": 4,
+    }
+
+
+def test_disabled_mode_dates_are_read_fresh_for_each_tenant():
+    """Neither another tenant's date nor a previous date for this tenant is reused."""
+    for tenant, day in (("tenant-a", "2026-12-07"), ("tenant-b", "2026-12-06"), ("tenant-a", "2026-12-08")):
+        with _transport(None, status=404, configuration={"enabled": False}, template={"date": day}, tenant=tenant) as captured:
+            assert deposit_savings.func(8, 10.25, payment_type_id=4) == {"resourceId": 123}
+        assert [r.method for r in captured] == ["GET", "GET", "GET", "POST"]
+        assert all(r.headers["Fineract-Platform-TenantId"] == tenant for r in captured)
+        assert json.loads(captured[-1].body)["transactionDate"] == day
+
+
+@pytest.mark.parametrize("template_status", (401, 403, 404, 429, 503, None))
+def test_disabled_mode_template_lookup_failure_makes_no_deposit(template_status):
+    """A template failure is returned without a write or another fallback."""
+    with _transport(None, status=404, configuration={"enabled": False}, template_status=template_status) as captured:
+        result = deposit_savings.func(8, 10.25, payment_type_id=4)
+    assert [r.method for r in captured] == ["GET", "GET", "GET"]
+    if template_status is None:
+        assert "timeout" in result["error"].lower()
+    else:
+        assert result == {"error": "Fineract Error: Template lookup failed", "status_code": template_status}
+
+
+@pytest.mark.parametrize("template", ({}, {"date": None}, {"date": "2026-02-30"}, {"date": [True, 12, 7]},
+                                     {"date": [10**100, 12, 7]}, {"date": [2026, 13, 7]}, [], {"date": "invalid"}))
+def test_disabled_mode_invalid_template_date_makes_no_deposit(template):
+    """The same date validation applies to the disabled-mode fallback."""
+    with _transport(None, status=404, configuration={"enabled": False}, template=template) as captured:
+        result = deposit_savings.func(8, 10.25, payment_type_id=4)
+    assert [r.method for r in captured] == ["GET", "GET", "GET"]
+    assert "invalid business date" in result["error"]
+
+
+def test_disabled_mode_deposit_failure_is_not_retried_or_hidden():
+    """Even after a template fallback, a failed write is never retried."""
+    with _transport(None, status=404, configuration={"enabled": False}, template={"date": [2026, 12, 7]}, post_status=503) as captured:
+        result = deposit_savings.func(8, 10.25, payment_type_id=4)
+    assert [r.method for r in captured] == ["GET", "GET", "GET", "POST"]
+    assert result == {"error": "Fineract Error: Deposit failed", "status_code": 503}
 
 
 def test_unconfirmed_404_remains_lookup_failure():

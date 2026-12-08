@@ -221,13 +221,15 @@ to the business-date endpoint. The date is sent as ISO `yyyy-MM-dd`; no date is
 cached or taken from the MCP host's clock. A lookup failure or invalid date
 prevents the deposit and returns an error.
 
-**Open disabled-mode decision:** the gateway's calendar fallback has not been
-adopted for direct Python deposits. A 404 triggers a configuration read of
-`configurations/name/enable-business-date`; only `enabled: false` confirms that
-business dates are disabled. This local implementation then refuses the implicit
-deposit pending an agreed fallback policy. An absent or inaccessible configuration
-preserves the original lookup failure. It never silently falls back to the host
-date. This changes behavior for deployments without configured business dates.
+When the business-date endpoint returns 404, a configuration read of
+`configurations/name/enable-business-date` must confirm `enabled: false` before
+using a fallback. In that mode, deposits use the validated `date` from
+`GET /savingsaccounts/{account_id}/transactions/template`, with the same tenant
+and credentials. Fineract supplies its effective date in the tenant's timezone,
+so tenants with business dates disabled can still deposit without using the host
+clock or a cached date. The caller also needs read access to that template.
+An absent or inaccessible configuration preserves the original lookup failure;
+a failed template lookup or invalid template date prevents the deposit.
 
 ### 🏢 Staff & Offices (4 tools)
 
