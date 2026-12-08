@@ -93,12 +93,13 @@ class ClientLookupErrorsTest(unittest.TestCase):
     def test_successful_name_miss_retains_the_existing_message(self):
         """Only a successful empty lookup tells the caller to verify the name."""
         for result in ([], {"totalFilteredRecords": 0, "pageItems": []}):
-            with self.subTest(result=result), self.transport(result) as captured:
-                with self.assertRaises(ToolError) as error:
-                    self.call("get_client_accts", nameQuery="Aisha Bello")
-                self.assertEqual(str(error.exception),
-                                 "No client found for name 'Aisha Bello'. Please verify the name and try again.")
-                self.assertEqual(len(captured), 1)
+            for kwargs in ({"nameQuery": "Aisha Bello"}, {"name": "Aisha Bello"}):
+                with self.subTest(result=result, kwargs=kwargs), self.transport(result) as captured:
+                    with self.assertRaises(ToolError) as error:
+                        self.call("get_client_accts", **kwargs)
+                    self.assertEqual(str(error.exception),
+                                     "No client found for name 'Aisha Bello'. Please verify the name and try again.")
+                    self.assertEqual(len(captured), 1)
 
     def test_successful_search_retains_client_mapping(self):
         """Global-search and supported page-envelope results still map client IDs."""
@@ -120,12 +121,13 @@ class ClientLookupErrorsTest(unittest.TestCase):
                 self.assertEqual(len(captured), 2)
 
     def test_explicit_client_id_skips_name_lookup(self):
-        """Supplying an ID continues to bypass the name-search endpoint."""
-        with self.transport(None, status=503) as captured:
-            self.assertEqual(self.call("get_client_accts", clientId=42), {
-                "resolvedClientId": 42, "loanAccounts": [], "savingsAccounts": []
-            })
-            self.assertEqual(len(captured), 1)
+        """Each supported ID argument continues to bypass the name-search endpoint."""
+        for kwargs in ({"clientId": 42}, {"id": 42}, {"clientIds": [42]}):
+            with self.subTest(kwargs=kwargs), self.transport(None, status=503) as captured:
+                self.assertEqual(self.call("get_client_accts", **kwargs), {
+                    "resolvedClientId": 42, "loanAccounts": [], "savingsAccounts": []
+                })
+                self.assertEqual(len(captured), 1)
 
 
 if __name__ == "__main__":
