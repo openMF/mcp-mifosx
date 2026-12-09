@@ -146,25 +146,31 @@ def _payment_type_required(action: str) -> dict:
 def _deposit_business_date(account_id: int) -> dict:
     """Resolve the deposit's date using the same adapter/tenant as the write.
 
-    Return ``{"date": "YYYY-MM-DD"}`` for a valid configured business date, or an
-    error sentinel without making a deposit. Preserve lookup errors. A 404 alone
-    does not prove disabled mode: check the named configuration before reporting
-    it as disabled. In confirmed disabled mode, use the savings transaction
-    template: Fineract supplies its effective date in the tenant timezone.
-    Never fall back to the host clock or cache a date.
+    Return ``{"date": "YYYY-MM-DD"}`` for a validated date, or an error sentinel
+    without making a deposit. Disabled tenants may return a stale stored date
+    with HTTP 200, or no date with 404. Check the named configuration in both
+    cases. In confirmed disabled mode, use the savings transaction template:
+    Fineract supplies its effective date in the tenant timezone. Preserve lookup
+    errors; never fall back to the host clock or cache a date.
     """
     response = fineract_client.execute_get("businessdate/BUSINESS_DATE")
-    if isinstance(response, dict) and "error" in response:
-        if response.get("status_code") == 404:
-            configuration = fineract_client.execute_get("configurations/name/enable-business-date")
-            if isinstance(configuration, dict) and "error" not in configuration and configuration.get("enabled") is False:
-                response = fineract_client.execute_get(f"savingsaccounts/{account_id}/transactions/template")
-                if isinstance(response, dict) and "error" in response:
-                    return response
-            else:
-                return response
-        else:
+    lookup_failed = isinstance(response, dict) and "error" in response
+    if lookup_failed and response.get("status_code") != 404:
+        return response
+
+    configuration = fineract_client.execute_get("configurations/name/enable-business-date")
+    if not isinstance(configuration, dict) or "error" in configuration or type(configuration.get("enabled")) is not bool:
+        if lookup_failed:
             return response
+        if isinstance(configuration, dict) and "error" in configuration:
+            return configuration
+        return {"error": "Fineract returned an invalid business-date configuration; an implicit savings deposit was not made."}
+    if configuration["enabled"] is False:
+        response = fineract_client.execute_get(f"savingsaccounts/{account_id}/transactions/template")
+        if isinstance(response, dict) and "error" in response:
+            return response
+    elif lookup_failed:
+        return response
 
     value = response.get("date") if isinstance(response, dict) else None
     try:

@@ -217,19 +217,21 @@ All tools are registered in `mcp_server.py` with `@mcp.tool()` and are discovera
 Direct Python savings deposits resolve their implicit date from
 `GET /businessdate/BUSINESS_DATE` using the deposit's configured tenant and
 credentials. A payment type must be supplied, and the caller needs access
-to the business-date endpoint. The date is sent as ISO `yyyy-MM-dd`; no date is
+to the business-date and configuration endpoints. The date is sent as ISO `yyyy-MM-dd`; no date is
 cached or taken from the MCP host's clock. A lookup failure or invalid date
 prevents the deposit and returns an error.
 
-When the business-date endpoint returns 404, a configuration read of
-`configurations/name/enable-business-date` must confirm `enabled: false` before
-using a fallback. In that mode, deposits use the validated `date` from
+A configuration read of `configurations/name/enable-business-date` follows both
+a successful business-date lookup and a 404. Disabled tenants can still return
+a stale stored date with HTTP 200; only `enabled: true` permits using that date.
+The configuration must confirm `enabled: false` before using a fallback. In that mode, deposits use the validated `date` from
 `GET /savingsaccounts/{account_id}/transactions/template`, with the same tenant
 and credentials. Fineract supplies its effective date in the tenant's timezone,
 so tenants with business dates disabled can still deposit without using the host
 clock or a cached date. The caller also needs read access to that template.
-An absent or inaccessible configuration preserves the original lookup failure;
-a failed template lookup or invalid template date prevents the deposit.
+An absent, invalid or inaccessible configuration prevents the deposit, preserving
+the original business-date lookup error when that lookup returned 404. A failed
+template lookup or invalid template date also prevents the deposit.
 
 ### 🏢 Staff & Offices (4 tools)
 
