@@ -206,22 +206,74 @@ def _set(con, opportunity_id, values: dict) -> dict:
                  id=opportunity_id, **values)[0]
 
 
-def create(con: pg8000.native.Connection, fields: dict, actor: str) -> dict:
-    """Creates an opportunity in stage `new`; `external_id` defaults to opp-<id>."""
+def _insert(con: pg8000.native.Connection, fields: dict, actor: str) -> dict:
+    """create()'s insert and its event, in the caller's transaction."""
     opportunity_id = uuid.uuid4()
     values = {**fields, "external_id": fields.get("external_id") or f"opp-{opportunity_id}"}
     columns = ", ".join(["id", *values])
     placeholders = ", ".join([":id", *(f":{column}" for column in values)])
-    with _transaction(con):
-        try:
-            row = _rows(con, f"INSERT INTO opportunities ({columns}) VALUES ({placeholders}) RETURNING *",
-                        id=opportunity_id, **values)[0]
-        except DatabaseError as e:
-            if e.args and isinstance(e.args[0], dict) and e.args[0].get("C") == "23505":
-                raise rules.Conflict(f"an opportunity with external_id {values['external_id']} already exists") from None
-            raise
-        _event(con, opportunity_id, actor, "created", {"fields": sorted(fields)}, to_stage=row["stage"])
+    try:
+        row = _rows(con, f"INSERT INTO opportunities ({columns}) VALUES ({placeholders}) RETURNING *",
+                    id=opportunity_id, **values)[0]
+    except DatabaseError as e:
+        if e.args and isinstance(e.args[0], dict) and e.args[0].get("C") == "23505":
+            raise rules.Conflict(f"an opportunity with external_id {values['external_id']} already exists") from None
+        raise
+    _event(con, opportunity_id, actor, "created", {"fields": sorted(fields)}, to_stage=row["stage"])
     return row
+
+
+def create(con: pg8000.native.Connection, fields: dict, actor: str) -> dict:
+    """Creates an opportunity in stage `new`; `external_id` defaults to opp-<id>."""
+    with _transaction(con):
+        return _insert(con, fields, actor)
+
+
+# What a lead is matched on, for intake's locks
+INTAKE_KEYS = ("external_id", "national_id", "phone")
+
+
+def _set_aside(con, row: dict, stage: str, reason_code: str, reason_note: str, actor: str) -> dict:
+    """Moves a lead intake has just created out of new, with the event a stage move writes."""
+    moved = _set(con, row["id"], {"stage": stage, "reason_code": reason_code, "reason_note": reason_note})
+    _event(con, row["id"], actor, "stage", {"reason_code": reason_code}, from_stage=row["stage"], to_stage=stage)
+    return moved
+
+
+def intake(con: pg8000.native.Connection, fields: dict, actor: str) -> tuple[str, dict, dict | None]:
+    """A lead from a channel, recorded and set aside in one transaction: (outcome, opportunity,
+    duplicate_of). Outcomes: already_received (its external_id is known; nothing changes),
+    discarded (no phone or email), possible_duplicate (paused: an open or paused opportunity
+    has its CURP, or else its phone; duplicate_of names the newest), or created."""
+    with _transaction(con):
+        # Leads that share an external ID, a CURP or a phone wait for each other, so the
+        # second sees the first; taken in one order, so two leads never deadlock. The CURP
+        # and phone come normalised, so a lock is on the value as stored. A collision of
+        # two keys' hashes only makes two unrelated leads wait.
+        for key in sorted(f"{column}:{fields[column]}" for column in INTAKE_KEYS if fields.get(column)):
+            con.run("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))", key=key)
+        if fields.get("external_id"):
+            same = _rows(con, "SELECT * FROM opportunities WHERE external_id = :external_id",
+                         external_id=fields["external_id"])
+            if same:
+                return "already_received", same[0], None
+        row = _insert(con, fields, actor)
+        if not fields.get("phone") and not fields.get("email"):
+            # Nobody can contact the lead: kept for the numbers, not worked on
+            return "discarded", _set_aside(con, row, rules.DISCARDED, "no_contact", "No phone or email", actor), None
+        for on in ("national_id", "phone"):
+            if not fields.get(on):
+                continue
+            # Column names come from this module, never from the request.
+            found = _rows(con, f"SELECT external_id FROM opportunities WHERE {on} = :value AND id <> :id"
+                               " AND stage NOT IN (:registered, :discarded) ORDER BY created_at DESC, id LIMIT 1",
+                          value=fields[on], id=row["id"], registered=rules.REGISTERED, discarded=rules.DISCARDED)
+            if found:
+                # The same person in an open or paused opportunity: a person decides
+                match = {"external_id": found[0]["external_id"], "on": on}
+                return "possible_duplicate", _set_aside(con, row, rules.PAUSED, "possible_duplicate",
+                                                        f"Matches {match['external_id']} on {on}", actor), match
+        return "created", row, None
 
 
 def get(con: pg8000.native.Connection, opportunity_id: uuid.UUID) -> dict:
@@ -257,10 +309,15 @@ def update(con: pg8000.native.Connection, opportunity_id: uuid.UUID, changes: di
 
 
 def change_stage(con, opportunity_id, target: str, reason_code: str | None, reason_note: str | None, actor: str,
-                 may_move=None) -> dict:
-    """`may_move(current, target)` raises to refuse a move the caller may not make."""
+                 may_move=None, compared: dict | None = None) -> dict:
+    """`may_move(current, target)` raises to refuse a move the caller may not make. `compared`
+    holds the opportunity as the caller read it to decide the move; the move is refused if any
+    of it changed. It is checked first: a move another caller already made is a change."""
     with _transaction(con):
         current = _locked(con, opportunity_id)
+        changed = sorted(field for field, value in (compared or {}).items() if current[field] != value)
+        if changed:
+            raise rules.Conflict(f"the opportunity's {' and '.join(changed)} changed since it was read")
         if may_move:
             may_move(current["stage"], target)
         _check_not_claimed(con, current)

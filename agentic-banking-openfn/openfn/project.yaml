@@ -1051,7 +1051,8 @@ workflows:
           // A lead from a channel (landing page, Mifos Mobile, ...), checked by
           // rules and recorded in the LOS, the record of opportunities until
           // they reach Fineract. No model: completeness and duplicates have
-          // exact answers. The eligibility step decides what happens next.
+          // exact answers. The LOS finds the duplicates, under a lock; what makes
+          // a lead complete is the job's. The eligibility step decides what happens next.
           // Uses the "los" credential (raw JSON): { baseUrl, access_token }, e.g.
           // http://los:8000 and the LOS's intake token. language-http sends the
           // token as a bearer token, and the LOS records the job as `intake`.
@@ -1081,74 +1082,22 @@ workflows:
               ...extra
             });
 
-            const search = async query =>
-              (await get('/opportunities', { query: { ...query, limit: 200 } })(state)).data.opportunities;
-            const create = async () => (await post('/opportunities', lead)(state)).data;
-            const move = async (opportunity, stage, reason_code, reason_note) =>
-              (await post(`/opportunities/${opportunity.id}/stage`, { stage, reason_code, reason_note })(state)).data;
-
-            const open = opportunity => !['registered', 'discarded'].includes(opportunity.stage);
-            // The newest open or paused opportunity with the same CURP, or else the
-            // same phone. For a resent lead (self): not that opportunity itself, and
-            // only one created before it, which is what the first request compared it with.
-            // created_at in microseconds: the LOS keeps microseconds, Date.parse only
-            // milliseconds, and two leads created in one millisecond would tie. A number holds
-            // them exactly (about 1.8e15 now; exact up to 9e15)
-            const micros = at => {
-              const [, seconds, fraction = '', zone] = /^(.*T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})$/.exec(String(at)) || [];
-              return seconds ? Date.parse(seconds + zone) * 1000 + Number((fraction + '000000').slice(0, 6)) : null;
-            };
-            const findDuplicate = async (record, self = null) => {
-              const earlier = opportunity => !self
-                || (opportunity.id !== self.id && micros(opportunity.created_at) !== null && micros(self.created_at) !== null
-                  && micros(opportunity.created_at) < micros(self.created_at));
-              for (const on of ['national_id', 'phone']) {
-                if (record[on]) {
-                  const [found] = (await search({ [on]: record[on] })).filter(open).filter(earlier);
-                  if (found) return { opportunity: found, on };
-                }
-              }
-              return null;
-            };
-            const discard = async (opportunity, extra = {}) =>
-              result(await move(opportunity, 'discarded', 'no_contact', 'No phone or email'), 'discarded', extra);
-            const pause = async (opportunity, match, extra = {}) =>
-              result(await move(opportunity, 'paused', 'possible_duplicate', `Matches ${match.opportunity.external_id} on ${match.on}`),
-                'possible_duplicate', { duplicateOf: match.opportunity.external_id, ...extra });
-
             if (!lead.channel) {
               return { outcome: 'invalid', errors: ['channel is required'] };
             }
             try {
-              // 1. A channel sending the same lead again. If the first request created
-              // the opportunity but stopped before setting it aside (its answer was
-              // lost, or the move failed), the opportunity is still new: finish that
-              // move now, as the first request would have, and say so (resumed).
-              // Registered and discarded are final, so an earlier opportunity that is
-              // open now was open then too.
-              if (lead.external_id) {
-                const [same] = await search({ external_id: lead.external_id });
-                if (same) {
-                  if (same.stage === 'new') {
-                    if (!same.phone && !same.email) return await discard(same, { resumed: true });
-                    const match = await findDuplicate(same, same);
-                    if (match) return await pause(same, match, { resumed: true });
-                  }
-                  return result(same, 'already_received');
-                }
+              // One call: the LOS records the lead and, in the same transaction, sets it
+              // aside if it cannot be worked on. A lead whose external_id it knows (the
+              // channel sent it again) is already_received; one nobody can contact is
+              // discarded; one with the CURP, or else the phone, of an open or paused
+              // opportunity is paused as a possible_duplicate, naming that opportunity.
+              // Two leads for one person, or one lead sent twice, wait for each other there.
+              const { outcome, opportunity, duplicate_of } = (await post('/opportunities/intake', lead)(state)).data;
+              if (outcome === 'created') {
+                console.log('intake', opportunity.external_id, missing.length ? `incomplete: ${missing.join(', ')}` : 'complete');
+                return result(opportunity, missing.length ? 'incomplete' : 'complete');
               }
-
-              // 2. Nobody can contact the lead: kept for the numbers, not worked on
-              if (!lead.phone && !lead.email) return await discard(await create());
-
-              // 3. The same person in an open or paused opportunity: a person decides
-              const match = await findDuplicate(lead);
-              if (match) return await pause(await create(), match);
-
-              // 4. A new opportunity, complete or not
-              const created = await create();
-              console.log('intake', created.external_id, missing.length ? `incomplete: ${missing.join(', ')}` : 'complete');
-              return result(created, missing.length ? 'incomplete' : 'complete');
+              return result(opportunity, outcome, duplicate_of ? { duplicateOf: duplicate_of.external_id } : {});
             } catch (e) {
               // The LOS refused the lead's data (a phone, email or CURP it cannot
               // read, an amount without a currency): nothing is recorded.
@@ -1272,7 +1221,10 @@ workflows:
           //        progress: paused with the first failure's reason code (not_eligible)
           //   7. A case the rules cannot judge: paused, needs_review, for a person
           //   Otherwise: on to documents (advance)
-          // The reason note names every failure. The webhook replies with the
+          // The reason note names every failure. The move carries the opportunity as
+          // the rules read it (`compared`): if an edit or another run changed it
+          // meanwhile, the LOS refuses the move (409), nothing moves, and the reply is
+          // `changed`, for the officer to ask again. The webhook replies with the
           // result (webhook_reply: after_completion).
           // Uses the "los-eligibility" credential, like the first job.
           fn(async state => {
@@ -1290,8 +1242,26 @@ workflows:
               missing: [],
               ...extra
             });
-            const move = async (stage, reason_code, reason_note) =>
-              (await post(`/opportunities/${opportunity.id}/stage`, { stage, reason_code, reason_note })(state)).data;
+            // The opportunity as the rules read it: the LOS refuses the move (409) if any of it changed since
+            const compared = Object.fromEntries(['stage', 'national_id', 'full_name', 'phone', 'requested_amount',
+              'currency', 'term_months', 'productive_use'].map(key => [key, opportunity[key] ?? null]));
+            const move = async (stage, reason_code, reason_note) => {
+              try {
+                return { moved: (await post(`/opportunities/${opportunity.id}/stage`,
+                  { stage, reason_code, reason_note, compared })(state)).data };
+              } catch (e) {
+                if (e.statusCode !== 409) throw e;
+                // Changed while the rules ran (an edit, or another run moved it): nothing moves
+                const now = (await get(`/opportunities/${opportunity.id}`)(state)).data;
+                let body = e.body;
+                if (typeof body === 'string') {
+                  try { body = JSON.parse(body); } catch (_) { body = null; }
+                }
+                const detail = (body && body.detail) || e.message;
+                console.log('eligibility', now.external_id, 'changed');
+                return { changed: reply(now, 'changed', { reasons: [{ code: 'changed', detail }] }) };
+              }
+            };
 
             // 0. Eligibility follows the first contact
             if (opportunity.stage !== 'qualifying') return reply(opportunity, 'not_qualifying');
@@ -1337,13 +1307,16 @@ workflows:
 
             const reasons = [...failed, ...review];
             if (!reasons.length) {
-              const moved = await move('documents');
+              const { moved, changed } = await move('documents');
+              if (changed) return changed;
               console.log('eligibility', moved.external_id, 'advance');
               return reply(moved, 'advance');
             }
             const decision = failed.length ? 'not_eligible' : 'needs_review';
             const note = reasons.map(r => r.detail).join('; ');
-            const paused = await move('paused', reasons[0].code, note.length > 1000 ? `${note.slice(0, 997)}...` : note);
+            const { moved: paused, changed } = await move('paused', reasons[0].code,
+              note.length > 1000 ? `${note.slice(0, 997)}...` : note);
+            if (changed) return changed;
             console.log('eligibility', paused.external_id, decision, reasons.map(r => r.code).join(','));
             return reply(paused, decision, { reasons });
           });

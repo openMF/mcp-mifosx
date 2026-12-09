@@ -33,6 +33,13 @@ def create(client, body=None, headers=None):
     return response.json()
 
 
+def lead(client, body=None, headers=None):
+    """A lead through intake (POST /opportunities/intake): its answer."""
+    response = client.post("/opportunities/intake", json=body or ANA, headers=headers)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
 def move(client, opportunity, stage, headers=None, **reason):
     return client.post(f"/opportunities/{opportunity['id']}/stage", json={"stage": stage, **reason}, headers=headers)
 
@@ -122,6 +129,141 @@ def test_search_filters_and_order(client):
 
 def test_search_limit_is_at_most_200(client):
     assert client.get("/opportunities", params={"limit": 201}).status_code == 422
+
+
+# --- Intake -------------------------------------------------------------------
+
+ANA_CURP = "LOGA850101MDFPRN09"
+
+
+def trail(client, opportunity):
+    return [(e["action"], e["actor"], e["from_stage"], e["to_stage"], e["detail"]) for e in events(client, opportunity)]
+
+
+def test_intake_records_a_new_lead(client, intake):
+    answer = lead(client, {**ANA, "national_id": ANA_CURP, "external_id": "web-1"}, headers=intake)
+    assert (answer["outcome"], answer["duplicate_of"]) == ("created", None)
+    assert (answer["opportunity"]["stage"], answer["opportunity"]["external_id"]) == ("new", "web-1")
+    assert [t[:4] for t in trail(client, answer["opportunity"])] == [("created", "intake", None, "new")]
+
+
+def test_intake_discards_a_lead_nobody_can_contact(client, intake):
+    answer = lead(client, {"channel": "web", "full_name": "No Contact"}, headers=intake)
+    opportunity = answer["opportunity"]
+    assert (answer["outcome"], opportunity["stage"], opportunity["reason_code"], opportunity["reason_note"]) == \
+        ("discarded", "discarded", "no_contact", "No phone or email")
+    assert trail(client, opportunity)[1] == ("stage", "intake", "new", "discarded", {"reason_code": "no_contact"})
+
+
+def test_intake_pauses_the_same_person_naming_the_match(client, intake):
+    first = create(client, {**ANA, "national_id": ANA_CURP, "external_id": "web-1"})
+    # The same CURP and the phone however typed: matched on the CURP first
+    answer = lead(client, {**ANA, "national_id": ANA_CURP.lower(), "phone": "+525512345678"}, headers=intake)
+    opportunity = answer["opportunity"]
+    assert (answer["outcome"], answer["duplicate_of"]) == ("possible_duplicate", {"external_id": "web-1", "on": "national_id"})
+    assert (opportunity["stage"], opportunity["reason_code"], opportunity["reason_note"]) == \
+        ("paused", "possible_duplicate", "Matches web-1 on national_id")
+    assert trail(client, opportunity)[1] == ("stage", "intake", "new", "paused", {"reason_code": "possible_duplicate"})
+    # Another CURP with the same phone: matched on the phone, the newest open or paused match
+    answer = lead(client, {**ANA, "national_id": "GOMA850101HDFRRN09"}, headers=intake)
+    assert answer["duplicate_of"] == {"external_id": opportunity["external_id"], "on": "phone"}
+    assert client.get(f"/opportunities/{first['id']}").json()["stage"] == "new"
+
+
+def test_a_registered_or_discarded_match_is_no_duplicate(client, intake):
+    registered = create(client, {**ANA, "national_id": ANA_CURP})
+    move(client, registered, "qualified")
+    assert client.post(f"/opportunities/{registered['id']}/registration",
+                       json={"fineract_client_id": 7, "fineract_loan_id": 14}).status_code == 200
+    discarded = create(client, {**ANA, "national_id": ANA_CURP})
+    move(client, discarded, "discarded", reason_code="not_interested")
+    assert lead(client, {**ANA, "national_id": ANA_CURP}, headers=intake)["outcome"] == "created"
+
+
+def test_a_known_external_id_is_already_received_and_nothing_changes(client, intake):
+    first = lead(client, {**ANA, "external_id": "web-1"}, headers=intake)["opportunity"]
+    again = lead(client, {**ANA, "external_id": "web-1", "full_name": "Ana María López"}, headers=intake)
+    assert (again["outcome"], again["opportunity"], again["duplicate_of"]) == ("already_received", first, None)
+    assert len(client.get("/opportunities").json()["opportunities"]) == 1
+    assert [e["action"] for e in events(client, first)] == ["created"]
+
+
+def test_intake_refuses_what_create_refuses(client, intake):
+    response = client.post("/opportunities/intake", json={**ANA, "currency": None}, headers=intake)
+    assert response.status_code == 422
+    assert client.post("/opportunities/intake", json={"full_name": "No Channel"}, headers=intake).status_code == 422
+    assert client.get("/opportunities").json()["opportunities"] == []
+
+
+def test_an_officer_may_record_a_lead(client):
+    answer = lead(client, headers={"X-Actor": "maria"})
+    assert events(client, answer["opportunity"])[0]["actor"] == "officer:maria"
+
+
+def test_intake_waits_for_another_lead_of_the_same_person(client):
+    """While another transaction holds the CURP's lock, a lead with that CURP waits; it then sees
+    what that transaction created, and is paused as its duplicate."""
+    blocker = store.connect()
+    blocker.run("START TRANSACTION")
+    blocker.run("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))", key=f"national_id:{ANA_CURP}")
+    answered = {}
+
+    def intake_it():
+        con = store.connect()
+        try:
+            answered["lead"] = store.intake(con, {"channel": "web", "national_id": ANA_CURP, "email": "b@example.com"}, "intake")
+        finally:
+            con.close()
+    waiting = threading.Thread(target=intake_it)
+    waiting.start()
+    time.sleep(1)
+    assert waiting.is_alive() and not answered, "the lead waits for the lock"
+    first = store._insert(blocker, {"channel": "web", "national_id": ANA_CURP, "phone": "5511112222",
+                                    "external_id": "web-first"}, "intake")
+    blocker.run("COMMIT")
+    blocker.close()
+    waiting.join(10)
+    outcome, opportunity, duplicate_of = answered["lead"]
+    assert (outcome, opportunity["stage"], duplicate_of) == ("possible_duplicate", "paused",
+                                                             {"external_id": first["external_id"], "on": "national_id"})
+
+
+def at_once(n, call):
+    """n calls of call(con), each on its own connection, started together."""
+    barrier, results = threading.Barrier(n), [None] * n
+
+    def go(i):
+        con = store.connect()
+        try:
+            barrier.wait()
+            results[i] = call(con, i)
+        finally:
+            con.close()
+    threads = [threading.Thread(target=go, args=(i,)) for i in range(n)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+    return results
+
+
+def test_leads_of_one_person_at_once_leave_one_new(client):
+    # In rounds: without the locks, one round seldom lands two leads in the window
+    for r in range(10):
+        curp, phone = f"LOGA8501{r:02d}MDFPRN09", f"55123456{r:02d}"
+        results = at_once(4, lambda con, i: store.intake(
+            con, {"channel": "web", "national_id": curp, "phone": phone, "external_id": f"web-{r}-{i}"}, "intake"))
+        assert sorted(outcome for outcome, _, _ in results) == ["created", *["possible_duplicate"] * 3], r
+        found = client.get("/opportunities", params={"national_id": curp}).json()["opportunities"]
+        assert sorted(o["stage"] for o in found) == ["new", "paused", "paused", "paused"], r
+
+
+def test_one_lead_sent_at_once_is_recorded_once_and_never_refused(client):
+    results = at_once(4, lambda con, i: store.intake(
+        con, {"channel": "web", "national_id": ANA_CURP, "phone": "5512345678", "external_id": "web-1"}, "intake"))
+    assert sorted(outcome for outcome, _, _ in results) == ["already_received"] * 3 + ["created"]
+    assert len({str(o["id"]) for _, o, _ in results}) == 1
+    assert len(client.get("/opportunities").json()["opportunities"]) == 1
 
 
 # --- Edit ---------------------------------------------------------------------
@@ -279,7 +421,7 @@ def test_registration_records_the_fineract_ids_once(client):
 # --- Audit trail --------------------------------------------------------------
 
 def test_events_record_actors_and_stage_moves(client, intake):
-    opportunity = create(client, headers=intake)
+    opportunity = lead(client, headers=intake)["opportunity"]
     move(client, opportunity, "contacting", headers={"X-Actor": "maria"})
     trail = events(client, opportunity)
     assert [(e["action"], e["actor"], e["from_stage"], e["to_stage"]) for e in trail] == [
@@ -305,7 +447,7 @@ def test_every_route_but_health_needs_a_token(client):
               .replace("{claim_id}", str(uuid.uuid4())).replace("{kind}", "bureau"))
              for route in app.app.routes if isinstance(route, APIRoute) and route.path != "/health"
              for method in route.methods]
-    assert len(calls) == 17
+    assert len(calls) == 18
     for method, path in calls:
         response = client.request(method, path)
         assert response.status_code == 401, (method, path, response.text)
@@ -319,38 +461,15 @@ def test_a_malformed_or_unknown_token_is_401(client, authorization):
     assert client.get("/opportunities", headers={"Authorization": authorization}).status_code == 401
 
 
-def test_intake_searches_creates_and_sets_new_leads_aside(client, intake):
-    duplicate = create(client, headers=intake)
-    no_contact = create(client, {"channel": "web", "full_name": "No Contact"}, headers=intake)
-    found = client.get("/opportunities", params={"phone": ANA["phone"]}, headers=intake)
-    assert [o["id"] for o in found.json()["opportunities"]] == [duplicate["id"]]
-
-    assert move(client, duplicate, "paused", headers=intake, reason_code="possible_duplicate").status_code == 200
-    assert move(client, no_contact, "discarded", headers=intake, reason_code="no_contact").status_code == 200
-    assert [e["actor"] for e in events(client, duplicate)] == ["intake", "intake"]
-
-
-@pytest.mark.parametrize("stage", ["contacting", "qualified"])
-def test_intake_may_not_move_a_lead_forward(client, intake, stage):
-    lead = create(client, headers=intake)
-    response = move(client, lead, stage, headers=intake)
-    assert response.status_code == 403
-    assert response.json()["detail"] == "intake may only move an opportunity from new to discarded or paused"
-
-
-def test_intake_may_set_aside_only_a_new_lead(client, intake):
-    lead = create(client)
-    move(client, lead, "pre_approved")
-    assert move(client, lead, "discarded", headers=intake, reason_code="no_contact").status_code == 403
-    assert client.get(f"/opportunities/{lead['id']}").json()["stage"] == "pre_approved"
-
-
-def test_intake_may_not_read_edit_consent_opt_out_register_or_read_events(client, intake):
-    lead = create(client, headers=intake)
-    path = f"/opportunities/{lead['id']}"
+def test_intake_may_only_record_leads(client, intake):
+    known = create(client)
+    path = f"/opportunities/{known['id']}"
     for method, url, body in [
+        ("GET", "/opportunities", None),
+        ("POST", "/opportunities", ANA),
         ("GET", path, None),
         ("PATCH", path, {"email": "ana@example.com"}),
+        ("POST", f"{path}/stage", {"stage": "discarded", "reason_code": "no_contact"}),
         ("POST", f"{path}/consents/bureau", None),
         ("POST", f"{path}/opt-out", None),
         ("POST", f"{path}/registration", {"fineract_client_id": 7, "fineract_loan_id": 14}),
@@ -359,13 +478,13 @@ def test_intake_may_not_read_edit_consent_opt_out_register_or_read_events(client
         response = client.request(method, url, json=body, headers=intake)
         assert response.status_code == 403, (method, url, response.text)
         assert response.json()["detail"].startswith("intake may not ")
-    assert client.get(path).json() == lead
-    assert [e["action"] for e in events(client, lead)] == ["created"]
+    assert client.get(path).json() == known
+    assert [e["action"] for e in events(client, known)] == ["created"]
 
 
 def test_intake_is_named_by_its_token(client, intake):
-    assert events(client, create(client, headers={**intake, "X-Actor": "intake"}))[0]["actor"] == "intake"
-    response = client.post("/opportunities", json=ANA, headers={**intake, "X-Actor": "maria"})
+    assert events(client, lead(client, headers={**intake, "X-Actor": "intake"})["opportunity"])[0]["actor"] == "intake"
+    response = client.post("/opportunities/intake", json={**ANA, "phone": "5598765432"}, headers={**intake, "X-Actor": "maria"})
     assert response.status_code == 403
     assert "X-Actor must be intake or absent" in response.json()["detail"]
     assert len(client.get("/opportunities").json()["opportunities"]) == 1
@@ -382,19 +501,28 @@ def qualifying(client):
     return opportunity
 
 
+COMPARED = ("stage", "national_id", "full_name", "phone", "requested_amount", "currency", "term_months", "productive_use")
+
+
+def as_read(client, opportunity):
+    """The opportunity's fields a stage move's `compared` holds, as they are now."""
+    now = client.get(f"/opportunities/{opportunity['id']}").json()
+    return {field: now[field] for field in COMPARED}
+
+
 def test_eligibility_reads_and_moves_a_qualifying_opportunity_on(client, eligibility):
     opportunity = qualifying(client)
     response = client.get(f"/opportunities/{opportunity['id']}", headers=eligibility)
     assert response.status_code == 200
     assert response.json()["stage"] == "qualifying"
-    assert move(client, opportunity, "documents", headers=eligibility).status_code == 200
+    assert move(client, opportunity, "documents", headers=eligibility, compared=as_read(client, opportunity)).status_code == 200
     assert events(client, opportunity)[-1]["actor"] == "eligibility"
 
 
 def test_eligibility_pauses_with_a_reason(client, eligibility):
     opportunity = qualifying(client)
     response = move(client, opportunity, "paused", headers=eligibility, reason_code="amount_out_of_range",
-                    reason_note="amount 150000.00 above the product's 100000")
+                    reason_note="amount 150000.00 above the product's 100000", compared=as_read(client, opportunity))
     assert response.status_code == 200
     assert (response.json()["stage"], response.json()["reason_code"]) == ("paused", "amount_out_of_range")
 
@@ -409,10 +537,76 @@ def test_eligibility_may_make_no_other_move(client, eligibility, stage, target, 
     opportunity = create(client)
     if stage != "new":
         move(client, opportunity, stage)
-    response = move(client, opportunity, target, headers=eligibility, **reason)
+    response = move(client, opportunity, target, headers=eligibility, compared=as_read(client, opportunity), **reason)
     assert response.status_code == 403
     assert response.json()["detail"] == "eligibility may only move an opportunity from qualifying to documents or paused"
     assert client.get(f"/opportunities/{opportunity['id']}").json()["stage"] == stage
+
+
+def test_eligibility_must_send_what_it_read(client, eligibility):
+    opportunity = qualifying(client)
+    response = move(client, opportunity, "documents", headers=eligibility)
+    assert response.status_code == 422
+    assert response.json()["detail"] == "eligibility must send compared: the opportunity as its decision read it"
+    assert client.get(f"/opportunities/{opportunity['id']}").json()["stage"] == "qualifying"
+
+
+@pytest.mark.parametrize("edit", [
+    {"requested_amount": 150000},
+    {"currency": "USD"},
+    {"term_months": 24},
+    {"national_id": "GOMA850101HDFRRN09"},
+    {"full_name": "Ana María López"},
+    {"phone": "5598765432"},
+    {"productive_use": "A delivery van"},
+])
+def test_a_move_on_what_changed_since_it_was_read_is_refused(client, eligibility, edit):
+    opportunity = qualifying(client)
+    read = as_read(client, opportunity)
+    assert client.patch(f"/opportunities/{opportunity['id']}", json=edit).status_code == 200
+    response = move(client, opportunity, "documents", headers=eligibility, compared=read)
+    assert response.status_code == 409
+    assert response.json()["detail"] == f"the opportunity's {next(iter(edit))} changed since it was read"
+    assert client.get(f"/opportunities/{opportunity['id']}").json()["stage"] == "qualifying"
+    assert [e["actor"] for e in events(client, opportunity)].count("eligibility") == 0
+
+
+def test_the_refusal_names_every_field_that_changed(client, eligibility):
+    opportunity = qualifying(client)
+    read = as_read(client, opportunity)
+    client.patch(f"/opportunities/{opportunity['id']}", json={"term_months": 24, "requested_amount": 150000})
+    response = move(client, opportunity, "paused", headers=eligibility, reason_code="needs_review", compared=read)
+    assert response.json()["detail"] == "the opportunity's requested_amount and term_months changed since it was read"
+
+
+def test_a_second_eligibility_move_sees_the_stage_changed_not_a_forbidden_move(client, eligibility):
+    opportunity = qualifying(client)
+    read = as_read(client, opportunity)
+    assert move(client, opportunity, "documents", headers=eligibility, compared=read).status_code == 200
+    response = move(client, opportunity, "documents", headers=eligibility, compared=read)
+    assert (response.status_code, response.json()["detail"]) == (409, "the opportunity's stage changed since it was read")
+    assert [e["actor"] for e in events(client, opportunity)].count("eligibility") == 1
+
+
+def test_an_amount_is_compared_as_a_number(client, eligibility):
+    opportunity = qualifying(client)
+    read = {**as_read(client, opportunity), "requested_amount": "15000"}
+    assert move(client, opportunity, "documents", headers=eligibility, compared=read).status_code == 200
+
+
+def test_an_officer_may_move_with_or_without_compared(client):
+    opportunity = qualifying(client)
+    stale = {**as_read(client, opportunity), "term_months": 6}
+    assert move(client, opportunity, "contacting", compared=stale).status_code == 409
+    assert move(client, opportunity, "contacting", compared=as_read(client, opportunity)).status_code == 200
+    assert move(client, opportunity, "qualifying").status_code == 200
+
+
+def test_compared_takes_only_what_a_decision_reads(client, eligibility):
+    opportunity = qualifying(client)
+    response = move(client, opportunity, "documents", headers=eligibility,
+                    compared={**as_read(client, opportunity), "email": None})
+    assert response.status_code == 422
 
 
 def test_eligibility_may_not_search_create_edit_consent_opt_out_register_or_read_events(client, eligibility):
