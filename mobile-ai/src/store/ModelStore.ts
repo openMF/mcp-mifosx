@@ -15,10 +15,11 @@ import {makeAutoObservable, runInAction} from 'mobx';
 import {initLlama, type LlamaContext} from '@pocketpalai/llama.rn';
 import RNFS from 'react-native-fs';
 import type {ModelConfig} from '../config/ModelRegistry';
-import {getDefaultModel} from '../config/ModelRegistry';
+import {MODEL_REGISTRY, getDefaultModel} from '../config/ModelRegistry';
 import {
   profileDevice,
   gateModel,
+  selectBestModelForDevice,
   type DeviceProfile,
   type GateResult,
 } from '../services/DeviceGate';
@@ -78,6 +79,8 @@ export class ModelStore {
   private generationLease: AbortController | null = null;
   private generationPromise: Promise<GenerationResult> | null = null;
   private downloadJobId: number | null = null;
+  private downloadTokenCounter: number = 0;
+  private activeDownloadToken: number | null = null;
 
   constructor() {
     makeAutoObservable(this, {}, {autoBind: true});
@@ -120,46 +123,157 @@ export class ModelStore {
     return result;
   }
 
-  // ── Model Download ─────────────────────────────────────────────────
+  /**
+   * Profile the device and automatically pick the best supported model from the registry.
+   */
+  async profileAndSelectBestModel(): Promise<{model: ModelConfig; gate: GateResult} | null> {
+    const [profile, existenceChecks] = await Promise.all([
+      profileDevice(),
+      Promise.all(
+        MODEL_REGISTRY.map(async m => ({
+          id: m.id,
+          exists: await this.checkModelExists(m),
+        })),
+      ),
+    ]);
+    const downloadedIds = new Set(
+      existenceChecks.filter(c => c.exists).map(c => c.id),
+    );
+    const best = selectBestModelForDevice(profile, MODEL_REGISTRY, downloadedIds);
+
+    if (!best) {
+      const fallback = getDefaultModel();
+      const gate = gateModel(fallback, profile, downloadedIds.has(fallback.id));
+      runInAction(() => {
+        this.deviceProfile = profile;
+        this.gateResult = gate;
+        this.activeModel = fallback;
+      });
+      return null;
+    }
+
+    runInAction(() => {
+      this.deviceProfile = profile;
+      this.gateResult = best.gate;
+      this.activeModel = best.model;
+    });
+
+    return best;
+  }
+
+  // ── Model Download & Validation ────────────────────────────────────
 
   /**
-   * Check if the model file already exists on disk.
+   * Validate an on-disk model file's existence, non-empty size, and optional SHA-256 checksum.
+   */
+  async validateModelFile(
+    filePath: string,
+    model: ModelConfig,
+    options: {expectedMinBytes?: number; verifyChecksum?: boolean} = {},
+  ): Promise<{valid: boolean; reason?: string}> {
+    const {expectedMinBytes, verifyChecksum = false} = options;
+    const exists = await RNFS.exists(filePath);
+    if (!exists) {
+      return {valid: false, reason: 'Model file does not exist.'};
+    }
+
+    if (typeof RNFS.stat === 'function') {
+      const fileStat = await RNFS.stat(filePath);
+      const size = Number(fileStat?.size ?? 0);
+      if (size <= 0) {
+        return {valid: false, reason: 'Model file is empty (0 bytes).'};
+      }
+      if (expectedMinBytes && expectedMinBytes > 0 && size < expectedMinBytes) {
+        return {
+          valid: false,
+          reason: `Downloaded file is incomplete (${size} of ${expectedMinBytes} bytes).`,
+        };
+      }
+    }
+
+    if (verifyChecksum && model.sha256 && typeof RNFS.hash === 'function') {
+      const actualHash = (await RNFS.hash(filePath, 'sha256')).toLowerCase();
+      if (actualHash !== model.sha256.toLowerCase()) {
+        return {
+          valid: false,
+          reason: `SHA-256 checksum mismatch (expected ${model.sha256}, got ${actualHash}).`,
+        };
+      }
+    }
+
+    return {valid: true};
+  }
+
+  /**
+   * Check if a valid non-empty model file already exists on disk.
+   * Skips multi-GB SHA-256 hashing so UI state checks stay instant.
    */
   async checkModelExists(model?: ModelConfig): Promise<boolean> {
     const target = model ?? this.activeModel ?? getDefaultModel();
     const path = `${RNFS.DocumentDirectoryPath}/models/${target.ggufFilename}`;
-    return RNFS.exists(path);
+    const check = await this.validateModelFile(path, target, {verifyChecksum: false});
+    return check.valid;
+  }
+
+  private async safeUnlink(filePath: string): Promise<void> {
+    try {
+      if (await RNFS.exists(filePath)) {
+        await RNFS.unlink(filePath);
+      }
+    } catch {
+      // Ignore cleanup errors
+    }
   }
 
   /**
    * Download the model GGUF from HuggingFace to local storage.
    *
-   * Downloads to a temporary .part file first, then moves to the
-   * final path on success. Cleans up the .part file on failure
-   * or cancellation.
+   * Downloads to a per-operation temporary .part file first, validates size and
+   * optional SHA-256 checksum, then promotes to the final path only if this
+   * operation still owns the active download token.
    */
   async downloadModel(model?: ModelConfig): Promise<void> {
     const target = model ?? this.activeModel ?? getDefaultModel();
+    const opToken = ++this.downloadTokenCounter;
+    this.activeDownloadToken = opToken;
+    const isOwner = (): boolean => this.activeDownloadToken === opToken;
+
+    if (this.downloadJobId !== null) {
+      RNFS.stopDownload(this.downloadJobId);
+      this.downloadJobId = null;
+    }
 
     // Ensure models directory exists
     const modelsDir = `${RNFS.DocumentDirectoryPath}/models`;
     const dirExists = await RNFS.exists(modelsDir);
+    if (!isOwner()) return;
     if (!dirExists) {
       await RNFS.mkdir(modelsDir);
+      if (!isOwner()) return;
     }
 
     const destPath = `${modelsDir}/${target.ggufFilename}`;
-    const partPath = `${destPath}.part`;
+    const partPath = `${destPath}.${opToken}.part`;
 
-    // Skip if already downloaded
-    const exists = await RNFS.exists(destPath);
-    if (exists) {
+    // Skip if a valid model already exists; otherwise remove corrupted file and re-download
+    const existingValidation = await this.validateModelFile(destPath, target, {
+      verifyChecksum: false,
+    });
+    if (!isOwner()) return;
+    if (existingValidation.valid) {
       console.log(`[ModelStore] Model already downloaded: ${destPath}`);
       runInAction(() => {
         this.activeModel = target;
         this.state = 'idle';
+        this.activeDownloadToken = null;
       });
       return;
+    }
+    if (await RNFS.exists(destPath)) {
+      if (!isOwner()) return;
+      console.warn(`[ModelStore] Removing invalid existing model (${existingValidation.reason}): ${destPath}`);
+      await RNFS.unlink(destPath);
+      if (!isOwner()) return;
     }
 
     runInAction(() => {
@@ -170,12 +284,25 @@ export class ModelStore {
     });
 
     try {
+      let expectedContentLength = 0;
+
       const download = RNFS.downloadFile({
         fromUrl: target.downloadUrl,
         toFile: partPath,
         progressInterval: 500,
+        begin: (res) => {
+          if (!isOwner()) return;
+          if (res.contentLength > 0) {
+            expectedContentLength = res.contentLength;
+          }
+        },
         progress: (res) => {
+          if (!isOwner()) return;
+          if (res.contentLength > 0) {
+            expectedContentLength = res.contentLength;
+          }
           runInAction(() => {
+            if (!isOwner()) return;
             const contentLength = res.contentLength > 0 ? res.contentLength : target.fileSizeBytes;
             this.downloadProgress = {
               bytesWritten: res.bytesWritten,
@@ -186,41 +313,65 @@ export class ModelStore {
         },
       });
 
+      if (!isOwner()) {
+        RNFS.stopDownload(download.jobId);
+        await this.safeUnlink(partPath);
+        return;
+      }
       this.downloadJobId = download.jobId;
       const result = await download.promise;
 
+      if (!isOwner()) {
+        await this.safeUnlink(partPath);
+        return;
+      }
+
       if (result.statusCode !== 200) {
-        // Clean up failed download
-        const partExists = await RNFS.exists(partPath);
-        if (partExists) {
-          await RNFS.unlink(partPath);
-        }
+        await this.safeUnlink(partPath);
         throw new Error(`Download failed with status ${result.statusCode}`);
       }
 
-      // Move .part to final destination
+      const expectedBytes =
+        expectedContentLength > 0
+          ? expectedContentLength
+          : result.bytesWritten > 0
+            ? result.bytesWritten
+            : target.fileSizeBytes;
+      const partValidation = await this.validateModelFile(partPath, target, {
+        expectedMinBytes: expectedBytes,
+        verifyChecksum: true,
+      });
+
+      if (!isOwner()) {
+        await this.safeUnlink(partPath);
+        return;
+      }
+
+      if (!partValidation.valid) {
+        throw new Error(partValidation.reason ?? 'Downloaded model failed integrity validation.');
+      }
+
+      // Promote .part to final destination while still owning the active download
       await RNFS.moveFile(partPath, destPath);
+
+      if (!isOwner()) return;
 
       runInAction(() => {
         this.state = 'idle';
         this.downloadProgress = null;
         this.downloadJobId = null;
+        this.activeDownloadToken = null;
       });
 
       console.log(`[ModelStore] Download complete: ${destPath}`);
     } catch (err: any) {
-      // Clean up partial file on error
-      try {
-        const partExists = await RNFS.exists(partPath);
-        if (partExists) {
-          await RNFS.unlink(partPath);
-        }
-      } catch {
-        // Ignore cleanup errors
+      await this.safeUnlink(partPath);
+
+      if (!isOwner()) {
+        return;
       }
 
-      // If cancelled via cancelDownload(), state is already 'idle' —
-      // don't overwrite it to 'error'.
+      // If cancelled via cancelDownload(), isOwner() is false so shared state is untouched.
       runInAction(() => {
         if (this.state === 'downloading') {
           this.state = 'error';
@@ -228,18 +379,31 @@ export class ModelStore {
         }
         this.downloadProgress = null;
         this.downloadJobId = null;
+        this.activeDownloadToken = null;
       });
     }
   }
 
   /**
-   * Cancel an in-progress download.
+   * Cancel an in-progress download and invalidate its operation token.
    */
   cancelDownload(): void {
+    const hadActiveDownload =
+      this.activeDownloadToken !== null ||
+      this.downloadJobId !== null ||
+      this.state === 'downloading';
+
+    this.activeDownloadToken = null;
+
     if (this.downloadJobId !== null) {
       RNFS.stopDownload(this.downloadJobId);
+    }
+
+    if (hadActiveDownload) {
       runInAction(() => {
-        this.state = 'idle';
+        if (this.state === 'downloading') {
+          this.state = 'idle';
+        }
         this.downloadProgress = null;
         this.downloadJobId = null;
       });
@@ -266,6 +430,17 @@ export class ModelStore {
 
     if (!this.activeModel) {
       throw new Error('No active model set. Call profileAndGate() first.');
+    }
+
+    if (!this.gateResult?.allowed) {
+      const reason =
+        this.gateResult?.reason ??
+        'Device or model is not supported. Call profileAndGate() first.';
+      runInAction(() => {
+        this.state = 'error';
+        this.error = reason;
+      });
+      throw new Error(reason);
     }
 
     // Set loading state synchronously to prevent concurrent calls
@@ -296,11 +471,15 @@ export class ModelStore {
 
     try {
       const gpuLayers = this.gateResult?.recommendedGpuLayers ?? 0;
+      const contextLength =
+        this.gateResult?.recommendedContextLength ?? this.activeModel.maxContextLength;
+      const kvCacheType = this.gateResult?.recommendedKvCacheType;
 
       const ctx = await initLlama({
         model: modelPath,
-        n_ctx: this.activeModel.maxContextLength,
+        n_ctx: contextLength,
         n_gpu_layers: gpuLayers,
+        ...(kvCacheType === 'q8_0' ? {cache_type_k: 'q8_0', cache_type_v: 'q8_0'} : {}),
         use_mlock: true,
         use_mmap: true,
         // Progress callback for model loading
@@ -315,7 +494,7 @@ export class ModelStore {
 
       console.log(
         `[ModelStore] Model loaded: ${this.activeModel.name} ` +
-        `(${gpuLayers} GPU layers, ctx=${this.activeModel.maxContextLength})`,
+        `(${gpuLayers} GPU layers, ctx=${contextLength})`,
       );
     } catch (err: any) {
       runInAction(() => {
@@ -440,6 +619,7 @@ export class ModelStore {
               {role: 'system', content: systemPrompt},
               {role: 'user', content: prompt},
             ],
+            ...(this.activeModel?.useJinjaTemplate ? {jinja: true} : {}),
             n_predict: maxTokens,
             temperature,
             top_p: 0.9,

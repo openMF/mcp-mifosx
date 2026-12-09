@@ -29,22 +29,30 @@ const App = observer(() => {
   const [isBenchmarking, setIsBenchmarking] = useState(false);
   const [modelExists, setModelExists] = useState(false);
 
-  // ── Initialization: Profile device and check model ──
+  // ── Initialization: Profile device and select best supported model ──
   useEffect(() => {
     (async () => {
       try {
-        const model = getDefaultModel();
-        const gate = await modelStore.profileAndGate(model);
+        const defaultModel = getDefaultModel();
+        const selected = await modelStore.profileAndSelectBestModel();
 
-        if (!gate.allowed) {
+        if (!selected) {
           Alert.alert(
             'Device Not Supported',
-            gate.reason ?? 'This device does not meet minimum hardware requirements.',
+            modelStore.gateResult?.reason ??
+              'This device does not meet minimum hardware requirements.',
           );
+          setInitialized(true);
           return;
         }
 
-        if (gate.reason) {
+        const {model, gate} = selected;
+        if (model.id !== defaultModel.id) {
+          Alert.alert(
+            'Lightweight Model Selected',
+            `${defaultModel.name} requires more RAM/storage than available. Selected ${model.name} instead.`,
+          );
+        } else if (gate.reason) {
           // Warning (e.g., emulator)
           Alert.alert('Notice', gate.reason);
         }
@@ -62,15 +70,25 @@ const App = observer(() => {
     })();
   }, []);
 
-  // ── Sync model existence on state change ──
+  // ── Sync model existence on state change after initialization ──
   useEffect(() => {
+    if (!initialized) {
+      return;
+    }
     if (modelStore.state === 'idle' || modelStore.state === 'error') {
       modelStore.checkModelExists().then(setModelExists).catch(() => setModelExists(false));
     }
-  }, [modelStore.state]);
+  }, [initialized, modelStore.state]);
 
   // ── Handlers ──
   const handleDownload = useCallback(async () => {
+    if (!modelStore.gateResult?.allowed) {
+      Alert.alert(
+        'Device Not Supported',
+        modelStore.gateResult?.reason ?? 'This device is not supported.',
+      );
+      return;
+    }
     try {
       if (modelStore.state === 'error') {
         await modelStore.unloadModel();
@@ -89,6 +107,13 @@ const App = observer(() => {
   }, []);
 
   const handleLoad = useCallback(async () => {
+    if (!modelStore.gateResult?.allowed) {
+      Alert.alert(
+        'Device Not Supported',
+        modelStore.gateResult?.reason ?? 'This device is not supported.',
+      );
+      return;
+    }
     try {
       if (modelStore.state === 'error') {
         await modelStore.unloadModel();
@@ -175,6 +200,14 @@ const App = observer(() => {
       <View style={styles.controls}>
         {!initialized ? (
           <ActivityIndicator size="large" color="#e94560" />
+        ) : !modelStore.gateResult?.allowed ? (
+          <View style={styles.unsupportedContainer}>
+            <Text style={styles.unsupportedTitle}>Device Not Supported</Text>
+            <Text style={styles.unsupportedText}>
+              {modelStore.gateResult?.reason ??
+                'This device does not meet minimum hardware requirements.'}
+            </Text>
+          </View>
         ) : (
           <>
             {(modelStore.state === 'idle' || modelStore.state === 'error') && (
@@ -436,6 +469,20 @@ const styles = StyleSheet.create({
     borderColor: '#ff4444',
   },
   errorText: {color: '#ff6666', fontSize: 13},
+  unsupportedContainer: {
+    padding: 14,
+    backgroundColor: '#2c0b0b',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#ff4444',
+  },
+  unsupportedTitle: {
+    color: '#ff6666',
+    fontSize: 15,
+    fontWeight: '700',
+    marginBottom: 4,
+  },
+  unsupportedText: {color: '#f5b7b1', fontSize: 13, lineHeight: 18},
 });
 
 export default App;
