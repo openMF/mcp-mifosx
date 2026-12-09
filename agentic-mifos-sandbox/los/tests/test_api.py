@@ -1194,6 +1194,35 @@ def test_an_expired_claim_is_not_kept(client, registration):
     assert not [e for e in events(client, opportunity) if e["action"] == "registration_kept"]
 
 
+def test_a_claim_that_expires_while_its_keep_waits_is_not_kept(client):
+    """The keep waits for the opportunity's lock; the claim expires meanwhile, so it is not kept."""
+    opportunity = qualified_opportunity(client)
+    opportunity_id = uuid.UUID(opportunity["id"])
+    con = store.connect()
+    try:
+        claim_id = store.claim_registration(con, opportunity_id, 2, "registration")[0]
+    finally:
+        con.close()
+    blocker = store.connect()
+    blocker.run("START TRANSACTION")
+    blocker.run("SELECT 1 FROM opportunities WHERE id = :id FOR UPDATE", id=opportunity_id)
+
+    def keep_it():
+        con = store.connect()
+        try:
+            store.keep_registration(con, opportunity_id, claim_id, "error", "registration")
+        finally:
+            con.close()
+    waiting = threading.Thread(target=keep_it)
+    waiting.start()
+    time.sleep(2.5)
+    blocker.run("COMMIT")
+    blocker.close()
+    waiting.join(10)
+    assert [running for running, _ in claims_of(opportunity)] == [True]
+    assert not [e for e in events(client, opportunity) if e["action"] == "registration_kept"]
+
+
 def test_recording_the_registration_ends_every_claim(client, registration):
     opportunity = qualified_opportunity(client)
     kept = claim(client, opportunity, registration).json()["claim_id"]

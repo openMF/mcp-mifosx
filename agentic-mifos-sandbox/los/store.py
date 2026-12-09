@@ -440,8 +440,10 @@ def keep_registration(con, opportunity_id, claim_id: uuid.UUID, reason_code: str
     expired or already kept claim changes nothing."""
     with _transaction(con):
         row = _locked(con, opportunity_id)
+        # From the clock once the row is locked, not the transaction's start (now()): a claim that
+        # expired during the wait for the lock is not kept
         kept = con.run("UPDATE opportunity_registration_claims SET running = false WHERE id = :id"
-                       " AND opportunity_id = :opportunity_id AND running AND claimed_until > now() RETURNING id",
+                       " AND opportunity_id = :opportunity_id AND running AND claimed_until > clock_timestamp() RETURNING id",
                        id=claim_id, opportunity_id=opportunity_id)
         if not kept:
             return row
