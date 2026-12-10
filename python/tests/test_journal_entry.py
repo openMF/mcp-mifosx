@@ -3,14 +3,16 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
-"""Journal entries require a valid office_id, currencyCode, non-empty credits and debits."""
+"""Tests for listing and recording journal entries."""
 
+import asyncio
 import inspect
 from typing import Any, Dict
 from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
+from fastmcp import Client
 from fastmcp.exceptions import ToolError
 from pydantic import StrictInt
 
@@ -21,6 +23,35 @@ from tools.mcp_adapter import fineract_client
 
 CREDITS = [{"glAccountId": 1, "amount": 100}]
 DEBITS = [{"glAccountId": 2, "amount": 100}]
+
+
+def test_mcp_list_journal_entries_forwards_optional_pagination() -> None:
+    page = {"totalFilteredRecords": 125, "pageItems": [{"id": 51}]}
+
+    async def list_entries():
+        async with Client(mcp_server.mcp) as client:
+            for pagination in ({}, {"offset": 0, "limit": 50}, {"offset": 50, "limit": 50}):
+                filters = {"glAccountId": 5, "transactionId": "MAN1"}
+                args = {**filters, **pagination}
+                result = await client.call_tool("list_journal_entries", args)
+
+                assert result.data == page
+                get.assert_called_once_with("journalentries", params=args)
+                get.reset_mock()
+
+    with patch.object(fineract_client, "execute_get", return_value=page) as get:
+        asyncio.run(list_entries())
+
+
+def test_mcp_list_journal_entries_rejects_negative_offset() -> None:
+    async def list_entries():
+        async with Client(mcp_server.mcp) as client:
+            await client.call_tool("list_journal_entries", {"glAccountId": 5, "offset": -1, "limit": 50})
+
+    with patch.object(fineract_client, "execute_get", return_value={"pageItems": []}) as get:
+        with pytest.raises(ToolError, match="offset must be zero or greater"):
+            asyncio.run(list_entries())
+        get.assert_not_called()
 
 
 def _call(**kwargs: Any) -> Dict[str, Any]:
