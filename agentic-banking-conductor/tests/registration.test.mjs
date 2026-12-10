@@ -27,6 +27,7 @@ beforeEach(() => {
   los.state.registrations.length = 0;
   los.state.claims.length = 0;
   los.state.releases.length = 0;
+  los.state.keeps.length = 0;
   los.state.fail.clear();
   los.requests.length = 0;
   Object.assign(fineract.state, { products: [product()], clients: [], loans: [], documents: {}, notes: {}, uploads: [] });
@@ -137,6 +138,32 @@ test("a claim the LOS refuses (the officer moved it a moment before): not_qualif
   assert.equal(fineract.requests.length, 0);
 });
 
+test("a claim the LOS refuses while another run registers it: in_progress, nothing read or written", async () => {
+  const { o } = qualified();
+  const ctx = { los: bearerClient(los.url, LOS_TOKEN), fineract: fineractClient(fineract.base, FINERACT_USER), log: () => {} };
+  const first = await tasks.registration_read_and_check({ data: { opportunity_id: o.id } }, ctx);
+  los.requests.length = 0;
+  const { result } = await run({ opportunity_id: o.id });
+  assert.deepEqual(result, { decision: "in_progress", opportunityId: o.id, externalId: o.external_id, stage: "qualified",
+    reasons: [{ code: "in_progress", detail: "another registration of this opportunity is under way, until 17:00:00 UTC or until it finishes" }] });
+  assert.deepEqual(los.requests.map((r) => `${r.method} ${r.path}`),
+    [`POST /opportunities/${o.id}/registration/claim`, `GET /opportunities/${o.id}`]);
+  assert.equal(fineract.requests.length, 0);
+  // The first run's claim is untouched, and it registers
+  assert.deepEqual([los.state.releases, los.state.keeps], [[], []]);
+  const written = await tasks.registration_register_in_fineract(first, ctx);
+  assert.equal((await tasks.registration_record_registration(written, ctx)).decision, "registered");
+});
+
+test("registration asked twice at once: one run registers, the other answers in_progress", async () => {
+  const { o } = qualified();
+  const results = (await Promise.all([run({ opportunity_id: o.id }), run({ opportunity_id: o.id })])).map((r) => r.result.decision);
+  assert.deepEqual(results.sort(), ["in_progress", "registered"]);
+  assert.deepEqual([fineract.state.clients.length, fineract.state.uploads.length, fineract.state.loans.length],
+    [1, 1, 1]);
+  assert.equal(o.stage, "registered");
+});
+
 test("a run that stops in Fineract, or fails there, releases its claim", async () => {
   // needs_review: a client with this CURP under another name
   const { o } = qualified();
@@ -153,6 +180,7 @@ test("a run that stops in Fineract, or fails there, releases its claim", async (
   await assert.rejects(tasks.registration_register_in_fineract(checked, ctx));
   assert.deepEqual(los.state.releases.at(-1), { id: failing.id, claimId: checked.claimId, reasonCode: "error" });
   assert.equal(failing.registration_claimed_until, null);
+  assert.deepEqual(los.state.keeps, [], "no loan could exist: released, not kept");
 });
 
 test("a returning applicant's client is reused, and activated if pending", async () => {
@@ -247,13 +275,17 @@ test("needs_review: a closed client, a loan that differs, or a mobile number ano
 
 test("asked again after a run that stopped half way: the client, document, loan and note are reused", async () => {
   const { o } = qualified();
-  // The first run gets as far as Fineract, but the LOS never records it
+  // The first run gets as far as Fineract, then dies: the LOS never records it, and its claim still runs
   const ctx = { los: bearerClient(los.url, LOS_TOKEN), fineract: fineractClient(fineract.base, FINERACT_USER), log: () => {} };
   const checked = await tasks.registration_read_and_check({ data: { opportunity_id: o.id } }, ctx);
   await tasks.registration_register_in_fineract(checked, ctx);
   const posts = created().length;
   assert.equal(o.stage, "qualified");
+  assert.equal((await run({ opportunity_id: o.id })).result.decision, "in_progress", "until its claim expires");
 
+  // Once it has expired
+  for (const c of los.state.claims) c.live = false;
+  o.registration_claimed_until = null;
   const { result } = await run({ opportunity_id: o.id });
   assert.equal(result.decision, "registered");
   assert.equal(created().length, posts, "nothing created twice");
@@ -275,7 +307,8 @@ test("a rerun that finds an earlier run's loan keeps its claim when it fails bef
   fineract.state.fail.add(`POST /clients/${client.id}/documents`);
   const checked = await tasks.registration_read_and_check({ data: { opportunity_id: o.id } }, ctx);
   await assert.rejects(tasks.registration_register_in_fineract(checked, ctx));
-  assert.ok(los.state.claims.some((c) => c.claimId === checked.claimId && c.live), "the rerun's claim stays");
+  assert.ok(los.state.claims.some((c) => c.claimId === checked.claimId && c.live && !c.running), "the rerun's claim is kept");
+  assert.deepEqual(los.state.keeps, [{ id: o.id, claimId: checked.claimId, reasonCode: "error" }]);
   assert.ok(o.registration_claimed_until, "the opportunity is held");
   assert.equal(los.state.releases.length, 0);
 });
@@ -290,9 +323,10 @@ test("a read that fails under the claim releases it, then fails the task", async
   assert.equal(fineract.requests.length, 0, "nothing written");
 });
 
-test("a failure once the loan may exist keeps the claim, and a rerun records the loan", async () => {
+test("a failure once the loan may exist keeps the claim, and a rerun claims it and records the loan", async () => {
   const ctx = { los: bearerClient(los.url, LOS_TOKEN), fineract: fineractClient(fineract.base, FINERACT_USER), log: () => {} };
   const live = (o) => los.state.claims.filter((c) => c.id === o.id && c.live).length;
+  const kept = (o) => los.state.claims.filter((c) => c.id === o.id && c.live && !c.running).length;
 
   // The note for Credit fails, after the loan was created
   const noting = qualified().o;
@@ -300,7 +334,7 @@ test("a failure once the loan may exist keeps the claim, and a rerun records the
   fineract.state.fail.add(`POST /loans/${fineract.state.nextId + 2}/notes`);
   await assert.rejects(tasks.registration_register_in_fineract(checked, ctx));
   assert.equal(fineract.state.loans.length, 1);
-  assert.equal(live(noting), 1, "the claim stays");
+  assert.deepEqual([live(noting), kept(noting)], [1, 1], "the claim is kept");
   assert.ok(noting.registration_claimed_until, "the opportunity is held");
 
   // The recording in the LOS fails, after Fineract
@@ -309,10 +343,12 @@ test("a failure once the loan may exist keeps the claim, and a rerun records the
   const written = await tasks.registration_register_in_fineract(
     await tasks.registration_read_and_check({ data: { opportunity_id: recording.id } }, ctx), ctx);
   await assert.rejects(tasks.registration_record_registration(written, ctx), /answered 500/);
-  assert.equal(live(recording), 1, "the claim stays");
+  assert.deepEqual([live(recording), kept(recording)], [1, 1], "the claim is kept");
+  assert.deepEqual(los.state.keeps.map((k) => [k.id, k.reasonCode]), [[noting.id, "error"], [recording.id, "error"]]);
   assert.ok(!los.state.releases.some((r) => r.id === noting.id || r.id === recording.id), "nothing released");
 
-  // Asked again, each run reuses the loan and records it, which ends every claim
+  // Asked again, each run claims it at once (a kept claim does not refuse it), reuses the loan and
+  // records it, which ends every claim
   fineract.state.fail.clear();
   los.state.fail.clear();
   for (const o of [noting, recording]) {

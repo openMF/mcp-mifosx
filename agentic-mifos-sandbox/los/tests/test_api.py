@@ -447,7 +447,7 @@ def test_every_route_but_health_needs_a_token(client):
               .replace("{claim_id}", str(uuid.uuid4())).replace("{kind}", "bureau"))
              for route in app.app.routes if isinstance(route, APIRoute) and route.path != "/health"
              for method in route.methods]
-    assert len(calls) == 18
+    assert len(calls) == 19
     for method, path in calls:
         response = client.request(method, path)
         assert response.status_code == 401, (method, path, response.text)
@@ -1007,6 +1007,8 @@ def test_registration_may_not_move_edit_consent_upload_search_or_check(client, r
 # --- Registration's claim, while it writes to Fineract ----------------------------
 
 UNDER_WAY = "registration in Fineract is under way"
+# A claim refused while another run's is live and running
+RUNNING = "another registration of this opportunity is under way, until "
 
 
 def claim(client, opportunity, headers):
@@ -1016,6 +1018,22 @@ def claim(client, opportunity, headers):
 def release(client, opportunity, claim_id, headers, reason_code=None):
     query = f"?reason_code={reason_code}" if reason_code else ""
     return client.delete(f"/opportunities/{opportunity['id']}/registration/claim/{claim_id}{query}", headers=headers)
+
+
+def keep(client, opportunity, claim_id, headers, reason_code=None):
+    query = f"?reason_code={reason_code}" if reason_code else ""
+    return client.post(f"/opportunities/{opportunity['id']}/registration/claim/{claim_id}/keep{query}", headers=headers)
+
+
+def claims_of(opportunity):
+    """The opportunity's claims in the LOS, live or not: (running, claimed_until), oldest first."""
+    con = store.connect()
+    try:
+        return [tuple(row) for row in con.run("SELECT running, claimed_until FROM opportunity_registration_claims"
+                                              " WHERE opportunity_id = :id ORDER BY claimed_until",
+                                              id=uuid.UUID(opportunity["id"]))]
+    finally:
+        con.close()
 
 
 def expire_claim(opportunity):
@@ -1082,40 +1100,162 @@ def test_a_released_claim_frees_the_opportunity(client, registration):
     assert move(client, opportunity, "discarded", reason_code="not_interested").status_code == 200
 
 
-def test_each_run_has_its_own_claim_and_releases_only_its_own(client, registration):
-    """Two registrations at once: the one that loses in Fineract releases its claim while the other still writes."""
+def test_one_run_registers_at_a_time(client, registration):
+    """Registration asked twice at once: the second run is refused before it writes anything to Fineract."""
     opportunity = qualified_opportunity(client)
     first = claim(client, opportunity, registration).json()
-    second = claim(client, opportunity, registration).json()
-    assert first["claim_id"] != second["claim_id"]
-    assert release(client, opportunity, second["claim_id"], registration, reason_code="error").status_code == 200
-    held = opportunity_of(client, opportunity)
-    assert held["registration_claimed_until"] == first["claimed_until"]
-    response = move(client, opportunity, "discarded", reason_code="not_interested")
-    assert response.status_code == 409
-    assert response.json()["detail"].startswith(UNDER_WAY)
-    # An unknown claim, or one already released, changes nothing
     trail = events(client, opportunity)
-    for claim_id in (str(uuid.uuid4()), second["claim_id"]):
-        assert release(client, opportunity, claim_id, registration).status_code == 200
-    assert events(client, opportunity) == trail
-    assert release(client, opportunity, first["claim_id"], registration).status_code == 200
-    assert opportunity_of(client, opportunity)["registration_claimed_until"] is None
-    assert move(client, opportunity, "discarded", reason_code="not_interested").status_code == 200
+    response = claim(client, opportunity, registration)
+    assert response.status_code == 409
+    until = datetime.datetime.fromisoformat(first["claimed_until"]).astimezone(datetime.timezone.utc)
+    assert response.json()["detail"] == f"{RUNNING}{until:%H:%M:%S} UTC or until it finishes"
+    # Nothing recorded: no claim, no event
+    assert (len(claims_of(opportunity)), events(client, opportunity)) == (1, trail)
+    # Once the first run's claim is released, another run may claim it
+    assert release(client, opportunity, first["claim_id"], registration, reason_code="error").status_code == 200
+    assert claim(client, opportunity, registration).status_code == 200
+
+
+def test_an_expired_running_claim_does_not_refuse_a_claim(client, registration):
+    """A run that died holds the opportunity no longer than its claim."""
+    opportunity = qualified_opportunity(client)
+    assert claim(client, opportunity, registration).status_code == 200
+    expire_claim(opportunity)
+    assert claim(client, opportunity, registration).status_code == 200
+
+
+def test_claims_at_once_let_one_run_register(client):
+    for r in range(5):
+        opportunity = qualified_opportunity(client)
+        opportunity_id = uuid.UUID(opportunity["id"])
+
+        def claim_it(con, i):
+            try:
+                return store.claim_registration(con, opportunity_id, 900, "registration")[0]
+            except store.rules.Conflict as e:
+                return str(e)
+        results = at_once(4, claim_it)
+        claimed = [result for result in results if isinstance(result, uuid.UUID)]
+        refused = [result for result in results if isinstance(result, str) and result.startswith(RUNNING)]
+        assert (len(claimed), len(refused)) == (1, 3), (r, results)
+        assert len(claims_of(opportunity)) == 1, r
+
+
+def test_a_kept_claim_holds_the_opportunity_and_lets_a_rerun_claim_it(client, registration):
+    """A run that failed once its loan application may exist keeps its claim: the opportunity cannot be
+    discarded with the loan pending in Fineract, and a registration asked again may claim it and record it."""
+    opportunity = qualified_opportunity(client)
+    first = claim(client, opportunity, registration).json()
+    response = keep(client, opportunity, first["claim_id"], registration, reason_code="error")
+    assert response.status_code == 200, response.text
+    assert response.json()["registration_claimed_until"] == first["claimed_until"]
+    kept = [e for e in events(client, opportunity) if e["action"] == "registration_kept"]
+    assert [(e["actor"], e["detail"]) for e in kept] == [("registration", {"reason_code": "error"})]
+    for refused in (move(client, opportunity, "discarded", reason_code="not_interested"),
+                    client.patch(f"/opportunities/{opportunity['id']}", json={"term_months": 24})):
+        assert refused.status_code == 409
+        assert refused.json()["detail"].startswith(UNDER_WAY)
+    # The rerun claims it; one that stops releases its own claim only, and the kept one still holds
+    rerun = claim(client, opportunity, registration)
+    assert rerun.status_code == 200, rerun.text
+    assert release(client, opportunity, rerun.json()["claim_id"], registration, reason_code="needs_review").status_code == 200
+    assert opportunity_of(client, opportunity)["registration_claimed_until"] == first["claimed_until"]
+    assert move(client, opportunity, "discarded", reason_code="not_interested").status_code == 409
+    # Another rerun records the registration, which ends every claim
+    assert claim(client, opportunity, registration).status_code == 200
+    assert registration_of(client, opportunity, headers=registration).status_code == 200
+    assert (claims_of(opportunity), opportunity_of(client, opportunity)["registration_claimed_until"]) == ([], None)
+
+
+def test_keeping_an_unknown_released_or_kept_claim_changes_nothing(client, registration):
+    opportunity = qualified_opportunity(client)
+    other = qualified_opportunity(client)
+    others = claim(client, other, registration).json()["claim_id"]
+    released = claim(client, opportunity, registration).json()["claim_id"]
+    assert release(client, opportunity, released, registration).status_code == 200
+    kept = claim(client, opportunity, registration).json()["claim_id"]
+    assert keep(client, opportunity, kept, registration).status_code == 200
+    trail, held = events(client, opportunity), claims_of(opportunity)
+    for claim_id in (str(uuid.uuid4()), released, kept, others):
+        response = keep(client, opportunity, claim_id, registration, reason_code="error")
+        assert response.status_code == 200, (claim_id, response.text)
+    assert (events(client, opportunity), claims_of(opportunity)) == (trail, held)
+    # Another opportunity's claim is still running, and still refuses a second claim there
+    assert [running for running, _ in claims_of(other)] == [True]
+    assert claim(client, other, registration).status_code == 409
+
+
+def test_an_expired_claim_is_not_kept(client, registration):
+    opportunity = qualified_opportunity(client)
+    claim_id = claim(client, opportunity, registration).json()["claim_id"]
+    expire_claim(opportunity)
+    assert keep(client, opportunity, claim_id, registration, reason_code="error").status_code == 200
+    assert [running for running, _ in claims_of(opportunity)] == [True]
+    assert not [e for e in events(client, opportunity) if e["action"] == "registration_kept"]
+
+
+def test_a_claim_that_expires_while_its_keep_waits_is_not_kept(client):
+    """The keep waits for the opportunity's lock while the claim is live; the claim expires meanwhile, so
+    once the keep gets the lock, it is not kept."""
+    opportunity = qualified_opportunity(client)
+    opportunity_id = uuid.UUID(opportunity["id"])
+    con = store.connect()
+    try:
+        claim_id, claimed = store.claim_registration(con, opportunity_id, 3, "registration")
+    finally:
+        con.close()
+    expires = claimed["registration_claimed_until"]
+    blocker = store.connect()
+    blocker.run("START TRANSACTION")
+    blocker.run("SELECT 1 FROM opportunities WHERE id = :id FOR UPDATE", id=opportunity_id)
+    outcome = {}
+
+    def keep_it():
+        con = store.connect()
+        try:
+            outcome["row"] = store.keep_registration(con, opportunity_id, claim_id, "error", "registration")
+        except BaseException as e:  # for the test to raise
+            outcome["error"] = e
+        finally:
+            con.close()
+    waiting = threading.Thread(target=keep_it)
+    # Outside the blocker's transaction, which would see one snapshot of pg_stat_activity
+    watcher = store.connect()
+    waiting.start()
+    try:
+        # The keep waits on the opportunity's lock, and the claim is still live then: its transaction
+        # began before the claim expired, so now() would have kept it
+        for _ in range(100):
+            waits = watcher.run("SELECT clock_timestamp(), count(*) FROM pg_stat_activity"
+                                " WHERE datname = current_database() AND wait_event_type = 'Lock'")[0]
+            if waits[1]:
+                break
+            time.sleep(0.05)
+        assert waits[1] == 1, "the keep never waited for the opportunity's lock"
+        assert waits[0] < expires, "the claim expired before the keep waited for the lock"
+        # The lock is held until the claim has expired
+        while watcher.run("SELECT clock_timestamp()")[0][0] <= expires:
+            time.sleep(0.1)
+    finally:
+        watcher.close()
+        blocker.run("COMMIT")
+        blocker.close()
+        waiting.join(10)
+    assert not waiting.is_alive(), "the keep did not finish"
+    if "error" in outcome:
+        raise outcome["error"]
+    assert "row" in outcome
+    assert [running for running, _ in claims_of(opportunity)] == [True]
+    assert not [e for e in events(client, opportunity) if e["action"] == "registration_kept"]
 
 
 def test_recording_the_registration_ends_every_claim(client, registration):
     opportunity = qualified_opportunity(client)
-    for _ in range(2):
-        assert claim(client, opportunity, registration).status_code == 200
+    kept = claim(client, opportunity, registration).json()["claim_id"]
+    assert keep(client, opportunity, kept, registration, reason_code="error").status_code == 200
+    assert claim(client, opportunity, registration).status_code == 200
     assert registration_of(client, opportunity, headers=registration).status_code == 200
-    con = store.connect()
-    try:
-        left = con.run("SELECT count(*) FROM opportunity_registration_claims WHERE opportunity_id = :id",
-                       id=uuid.UUID(opportunity["id"]))[0][0]
-    finally:
-        con.close()
-    assert (left, opportunity_of(client, opportunity)["registration_claimed_until"]) == (0, None)
+    assert (claims_of(opportunity), opportunity_of(client, opportunity)["registration_claimed_until"]) == ([], None)
 
 
 def test_a_claim_lasts_its_time_from_when_it_gets_the_opportunity(client):
@@ -1161,14 +1301,17 @@ def test_only_a_qualified_opportunity_is_claimed(client, registration):
     assert claim(client, registered, registration).status_code == 409
 
 
-def test_only_registration_may_claim_or_release(client, registration, intake, eligibility, identity, assessment):
+def test_only_registration_may_claim_keep_or_release(client, registration, intake, eligibility, identity, assessment):
     opportunity = qualified_opportunity(client)
     for headers in (None, intake, eligibility, identity, assessment):
         response = claim(client, opportunity, headers)
         assert response.status_code == 403, headers
-        assert response.json()["detail"].endswith("may not claim an opportunity for registration and release it")
+        assert response.json()["detail"].endswith("may not claim an opportunity for registration, and keep or release the claim")
     claim_id = claim(client, opportunity, registration).json()["claim_id"]
-    assert release(client, opportunity, claim_id, None).status_code == 403
+    for headers in (None, intake, eligibility, identity, assessment):
+        assert keep(client, opportunity, claim_id, headers).status_code == 403, headers
+        assert release(client, opportunity, claim_id, headers).status_code == 403, headers
+    assert [running for running, _ in claims_of(opportunity)] == [True]
     assert opportunity_of(client, opportunity)["registration_claimed_until"] is not None
 
 
@@ -1186,6 +1329,20 @@ def test_the_claims_are_added_to_a_database_made_before_them(client):
         con.close()
     assert "registration_claimed_until" in columns
     assert "opportunity_registration_claims" in tables
+
+
+def test_running_is_added_to_claims_made_before_it(client, registration):
+    """An existing sandbox's claims get `running` when the LOS starts, and count as running."""
+    opportunity = qualified_opportunity(client)
+    assert claim(client, opportunity, registration).status_code == 200
+    con = store.connect()
+    try:
+        con.run("ALTER TABLE opportunity_registration_claims DROP COLUMN running")
+        store.create_schema(con)
+    finally:
+        con.close()
+    assert [running for running, _ in claims_of(opportunity)] == [True]
+    assert claim(client, opportunity, registration).status_code == 409
 
 
 # --- Assessments ----------------------------------------------------------------

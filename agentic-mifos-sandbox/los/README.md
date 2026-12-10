@@ -44,12 +44,16 @@ The registration workflow writes the client, its document, the loan application 
 ```
 
 - Only a `qualified` opportunity is claimed (`409` otherwise). The workflow claims first and reads the opportunity under its claim, so what it checks is what it writes
-- Each run has its own claim, and the opportunity is held while any is live: two registrations asked at once each claim it, and recording the registration ends every claim
-- A run that stops before recording (`needs_review`, `invalid`, `identity_not_checked`), or fails before a loan application can exist in Fineract, releases its own claim (`DELETE /opportunities/{id}/registration/claim/{claim_id}?reason_code=`), never another run's: a run that lost a race to another cannot free the opportunity while the other still writes
-- A run that fails once the loan application may exist (it was found, or its request was sent), including one whose record here fails, keeps its claim: the opportunity cannot be discarded with the loan pending in Fineract, and a registration asked again reuses the loan and records it
+- One run writes to Fineract at a time. While another run's claim is live and running, a claim is refused (`409`) before the run writes anything, naming when that claim ends; the workflow answers `in_progress`. Of two registrations asked at once, one registers:
+  ```json
+  {"detail": "another registration of this opportunity is under way, until 16:52:10 UTC or until it finishes"}
+  ```
+- Each run has its own claim, and the opportunity is held while any is live, a kept one included (below). Recording the registration ends every claim
+- A run that stops before recording (`needs_review`, `invalid`, `identity_not_checked`), or fails before a loan application can exist in Fineract, releases its own claim (`DELETE /opportunities/{id}/registration/claim/{claim_id}?reason_code=`), never another's
+- A run that fails once the loan application may exist (it was found, or its request was sent), including one whose record here fails, keeps its claim (`POST /opportunities/{id}/registration/claim/{claim_id}/keep?reason_code=`): the opportunity cannot be discarded with the loan pending in Fineract, but the claim no longer counts as running, so a registration asked again claims it, reuses the loan and records it. A run that died without keeping its claim holds it as running until it expires
 - A claim lasts `LOS_REGISTRATION_CLAIM_SECONDS` (900 by default, longer than a registration run may take), so a run that died holds the opportunity no longer than that; a registration asked again and recorded ends it at once
 - Opt-out, consents, uploads and edits of the phone, email or productive use stay allowed: none of them makes the LOS refuse the registration
-- `registration_claimed_until` on the opportunity is when the latest live claim ends (a time past is a claim that expired). The events `registration_claimed` (with its end) and `registration_released` (with the reason code) record each one
+- `registration_claimed_until` on the opportunity is when the latest live claim ends (a time past is a claim that expired). The events `registration_claimed` (with its end), `registration_kept` and `registration_released` (each with the reason code) record each one
 
 ## Consent and opt-out
 
@@ -69,8 +73,9 @@ Consent is the client's act. Bureau, SAT and contact consent are recorded by `PO
 | `POST /opportunities/{id}/stage` | `{stage, reason_code, reason_note, compared}`; with `compared` (the opportunity as the decision read it), refused (`409`) if any of it changed since. Required for `eligibility` |
 | `POST /opportunities/{id}/consents/{kind}` | Record a consent |
 | `POST /opportunities/{id}/opt-out` | Stop contact |
-| `POST /opportunities/{id}/registration/claim` | Claim a `qualified` opportunity before writing to Fineract: `{claim_id, claimed_until, opportunity}` (see Registration's claim) |
+| `POST /opportunities/{id}/registration/claim` | Claim a `qualified` opportunity before writing to Fineract: `{claim_id, claimed_until, opportunity}`; `409` while another run's claim is running (see Registration's claim) |
 | `DELETE /opportunities/{id}/registration/claim/{claim_id}?reason_code=` | Release that claim, when the registration stopped, or failed before a loan application could exist |
+| `POST /opportunities/{id}/registration/claim/{claim_id}/keep?reason_code=` | Keep that claim, when the registration failed once its loan application may exist: the opportunity stays held, and a registration asked again may claim it |
 | `POST /opportunities/{id}/registration` | `{fineract_client_id, fineract_loan_id, compared}`: with `compared` (the CURP, name, amount, currency and term the loan application was made from), refused (`409`) if any changed since; ends the claim |
 | `POST /opportunities/{id}/documents/{kind}` | Upload a document: the image is the body (see Documents) |
 | `GET /opportunities/{id}/documents` | Its documents, newest first, without the images |
@@ -107,7 +112,7 @@ Each caller has its own token, `LOS_<CALLER>_TOKEN` in the sandbox's `.env` (mad
 | `intake` | `LOS_INTAKE_TOKEN`, in the OpenFn credential `los` | Record leads (`POST /opportunities/intake`) only: it can read no other opportunity and move none |
 | `eligibility` | `LOS_ELIGIBILITY_TOKEN`, in the OpenFn credential `los-eligibility` | Read one opportunity, and move it from `qualifying` to `documents` or `paused`, with what its decision read (`compared`) |
 | `identity` | `LOS_IDENTITY_TOKEN`, in the OpenFn credential `los-identity` | Read an opportunity, list its documents and read their images, record a check, and move it from `documents` to `assessing` or `paused` |
-| `registration` | `LOS_REGISTRATION_TOKEN`, in the OpenFn credential `los-registration` | Read an opportunity, list its documents and read their images, read its audit trail, claim a `qualified` one and release the claim, and register it |
+| `registration` | `LOS_REGISTRATION_TOKEN`, in the OpenFn credential `los-registration` | Read an opportunity, list its documents and read their images, read its audit trail, claim a `qualified` one and keep or release the claim, and register it |
 | `assessment` | `LOS_ASSESSMENT_TOKEN`, in the OpenFn credential `los-assessment` | Read an opportunity and record its assessment, whose only move is from `assessing` to `paused` |
 | `officer` | `LOS_OFFICER_TOKEN`, for people (curl, the **Authorize** button at `/docs`) | Everything but registration's claim, including uploading documents |
 
