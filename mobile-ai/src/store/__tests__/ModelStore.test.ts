@@ -1,6 +1,6 @@
 import {describe, it, expect, beforeEach, jest} from '@jest/globals';
 import {ModelStore} from '../ModelStore';
-import {getDefaultModel} from '../../config/ModelRegistry';
+import {getDefaultModel, getModelById} from '../../config/ModelRegistry';
 import RNFS from 'react-native-fs';
 import {initLlama} from '@pocketpalai/llama.rn';
 import DeviceInfo from 'react-native-device-info';
@@ -19,6 +19,8 @@ describe('ModelStore', () => {
     store = new ModelStore();
     (initLlama as any).mockResolvedValue(mockContext);
     (RNFS.exists as any).mockResolvedValue(true);
+    (RNFS.stat as any).mockResolvedValue({size: getDefaultModel().fileSizeBytes});
+    (RNFS.hash as any).mockResolvedValue(getDefaultModel().sha256);
     (RNFS.mkdir as any).mockResolvedValue(undefined);
     (RNFS.moveFile as any).mockResolvedValue(undefined);
     (RNFS.unlink as any).mockResolvedValue(undefined);
@@ -44,31 +46,54 @@ describe('ModelStore', () => {
   });
 
   describe('profileAndGate', () => {
-    it('profiles device capabilities and sets gateResult and activeModel', async () => {
+    it('rejects unsupported Clef default model via gateResult while recording profile', async () => {
       const result = await store.profileAndGate();
 
-      expect(result.allowed).toBe(true);
+      expect(result.allowed).toBe(false);
+      expect(result.reason).toContain("architecture 'clef'");
       expect(store.deviceProfile).toBeDefined();
       expect(store.deviceProfile?.totalRamGb).toBeCloseTo(12, 1);
       expect(store.activeModel?.id).toBe(getDefaultModel().id);
       expect(store.gateResult).toEqual(result);
     });
+
+    it('profiles runtime-compatible model and sets allowed gateResult', async () => {
+      const qwen = getModelById('qwen25-1.5b-q4km')!;
+      const result = await store.profileAndGate(qwen);
+
+      expect(result.allowed).toBe(true);
+      expect(store.activeModel?.id).toBe('qwen25-1.5b-q4km');
+      expect(store.gateResult).toEqual(result);
+    });
+
+    it('selects lightweight fallback model on mid-tier 4.5 GB devices', async () => {
+      (DeviceInfo.getTotalMemory as any).mockResolvedValueOnce(4.5 * 1024 * 1024 * 1024);
+
+      const selected = await store.profileAndSelectBestModel();
+
+      expect(selected?.model.id).toBe('qwen25-1.5b-q4km');
+      expect(selected?.gate.allowed).toBe(true);
+      expect(store.activeModel?.id).toBe('qwen25-1.5b-q4km');
+    });
   });
 
   describe('downloadModel', () => {
-    it('skips download if model file already exists on disk', async () => {
+    it('skips download if model file already exists on disk without hashing', async () => {
       await store.profileAndGate();
       (RNFS.exists as any).mockResolvedValue(true);
 
       await store.downloadModel();
 
       expect(RNFS.downloadFile).not.toHaveBeenCalled();
+      expect(RNFS.hash).not.toHaveBeenCalled();
       expect(store.state).toBe('idle');
     });
 
     it('downloads model to .part file and moves to destination on success', async () => {
       await store.profileAndGate();
-      (RNFS.exists as any).mockResolvedValue(false);
+      (RNFS.exists as any).mockImplementation((path: string) =>
+        Promise.resolve(path.endsWith('.part')),
+      );
 
       let capturedStateDuringDownload = '';
       let progressCapturedPercent = 0;
@@ -113,11 +138,141 @@ describe('ModelStore', () => {
       expect(store.error).toContain('Download failed with status 500');
       expect(RNFS.moveFile).not.toHaveBeenCalled();
     });
+
+    it('fails download and cleans up .part file on SHA-256 mismatch', async () => {
+      const modelWithHash = {
+        ...getDefaultModel(),
+        sha256: 'a'.repeat(64),
+      };
+      await store.profileAndGate(modelWithHash);
+      (RNFS.exists as any).mockImplementation((path: string) =>
+        Promise.resolve(path.endsWith('.part')),
+      );
+      (RNFS.hash as any).mockResolvedValueOnce('b'.repeat(64));
+      (RNFS.downloadFile as any).mockReturnValue({
+        jobId: 11,
+        promise: Promise.resolve({statusCode: 200, bytesWritten: 5_600_000_000}),
+      });
+
+      await store.downloadModel(modelWithHash);
+
+      expect(store.state).toBe('error');
+      expect(store.error).toContain('SHA-256 checksum mismatch');
+      expect(RNFS.moveFile).not.toHaveBeenCalled();
+    });
+
+    it('removes corrupted 0-byte existing file and re-downloads', async () => {
+      await store.profileAndGate();
+      (RNFS.exists as any).mockResolvedValue(true);
+      (RNFS.stat as any)
+        .mockResolvedValueOnce({size: 0}) // existing file is empty/corrupt
+        .mockResolvedValue({size: 5_600_000_000}); // downloaded .part file is valid
+      (RNFS.downloadFile as any).mockReturnValue({
+        jobId: 12,
+        promise: Promise.resolve({statusCode: 200, bytesWritten: 5_600_000_000}),
+      });
+
+      await store.downloadModel();
+
+      expect(RNFS.unlink).toHaveBeenCalledWith(expect.stringMatching(/Cloudflare_clef-flash-Q4_K_M\.gguf$/));
+      expect(RNFS.downloadFile).toHaveBeenCalled();
+      expect(store.state).toBe('idle');
+    });
+
+    it('rejects truncated HTTP 200 downloads smaller than expected contentLength', async () => {
+      await store.profileAndGate();
+      (RNFS.exists as any).mockImplementation((path: string) =>
+        Promise.resolve(path.endsWith('.part')),
+      );
+      (RNFS.stat as any).mockResolvedValueOnce({size: 1_000_000});
+      (RNFS.downloadFile as any).mockImplementation(({begin}: any) => {
+        if (begin) {
+          begin({jobId: 13, statusCode: 200, contentLength: 6_040_541_344, headers: {}});
+        }
+        return {
+          jobId: 13,
+          promise: Promise.resolve({statusCode: 200, bytesWritten: 1_000_000}),
+        };
+      });
+
+      await store.downloadModel();
+
+      expect(store.state).toBe('error');
+      expect(store.error).toContain('Downloaded file is incomplete');
+      expect(RNFS.moveFile).not.toHaveBeenCalled();
+    });
+
+    it('isolates cancelled download from a replacement download using operation tokens and distinct .part paths', async () => {
+      const qwen = getModelById('qwen25-1.5b-q4km')!;
+      await store.profileAndGate(qwen);
+
+      const toFiles: string[] = [];
+      let rejectFirst!: (err: Error) => void;
+      let resolveSecond!: (val: {statusCode: number; bytesWritten: number}) => void;
+
+      (RNFS.exists as any).mockImplementation((path: string) =>
+        Promise.resolve(path.endsWith('.part')),
+      );
+      (RNFS.stat as any).mockResolvedValue({size: qwen.fileSizeBytes});
+      (RNFS.hash as any).mockResolvedValue(qwen.sha256);
+
+      (RNFS.downloadFile as any)
+        .mockImplementationOnce(({toFile}: any) => {
+          toFiles.push(toFile);
+          return {
+            jobId: 101,
+            promise: new Promise((_res, rej) => {
+              rejectFirst = rej;
+            }),
+          };
+        })
+        .mockImplementationOnce(({toFile}: any) => {
+          toFiles.push(toFile);
+          return {
+            jobId: 102,
+            promise: new Promise(res => {
+              resolveSecond = res;
+            }),
+          };
+        });
+
+      const firstPromise = store.downloadModel(qwen);
+      await new Promise(resolve => setImmediate(resolve));
+      expect(store.state).toBe('downloading');
+
+      store.cancelDownload();
+      expect(RNFS.stopDownload).toHaveBeenCalledWith(101);
+      expect(store.state).toBe('idle');
+
+      const secondPromise = store.downloadModel(qwen);
+      await new Promise(resolve => setImmediate(resolve));
+      expect(store.state).toBe('downloading');
+
+      // Stale first download rejects after second download started
+      rejectFirst(new Error('Aborted'));
+      await firstPromise;
+
+      // Stale download must not affect second download's state or temp file
+      expect(store.state).toBe('downloading');
+      expect(toFiles).toHaveLength(2);
+      expect(toFiles[0]).not.toBe(toFiles[1]);
+      expect(RNFS.unlink).not.toHaveBeenCalledWith(toFiles[1]);
+
+      // Second download finishes cleanly
+      resolveSecond({statusCode: 200, bytesWritten: qwen.fileSizeBytes});
+      await secondPromise;
+
+      expect(RNFS.moveFile).toHaveBeenCalledWith(
+        toFiles[1],
+        expect.stringMatching(/qwen2\.5-1\.5b-instruct-q4_k_m\.gguf$/),
+      );
+      expect(store.state).toBe('idle');
+    });
   });
 
   describe('loadModel and unloadModel', () => {
     it('rejects loading when state is not idle', async () => {
-      await store.profileAndGate();
+      await store.profileAndSelectBestModel();
       store.state = 'loading';
 
       await expect(store.loadModel()).rejects.toThrow(
@@ -125,8 +280,16 @@ describe('ModelStore', () => {
       );
     });
 
+    it('rejects loading and skips initLlama when gateResult.allowed is false', async () => {
+      await store.profileAndGate(getDefaultModel()); // Clef is blocked
+
+      await expect(store.loadModel()).rejects.toThrow("architecture 'clef'");
+      expect(initLlama).not.toHaveBeenCalled();
+      expect(store.state).toBe('error');
+    });
+
     it('rejects loading when model file is not present on disk', async () => {
-      await store.profileAndGate();
+      await store.profileAndSelectBestModel();
       (RNFS.exists as any).mockResolvedValue(false);
 
       await expect(store.loadModel()).rejects.toThrow('Model file not found');
@@ -135,15 +298,16 @@ describe('ModelStore', () => {
     });
 
     it('initializes llama.rn context with hardware-gated parameters', async () => {
-      await store.profileAndGate();
+      await store.profileAndSelectBestModel();
+      const active = store.activeModel!;
       (RNFS.exists as any).mockResolvedValue(true);
 
       await store.loadModel();
 
       expect(initLlama).toHaveBeenCalledWith({
-        model: expect.stringMatching(/clef-flash-Q4_K_M\.gguf$/),
-        n_ctx: getDefaultModel().maxContextLength,
-        n_gpu_layers: getDefaultModel().recommendedGpuLayers,
+        model: expect.stringMatching(/qwen2\.5-1\.5b-instruct-q4_k_m\.gguf$/),
+        n_ctx: active.maxContextLength,
+        n_gpu_layers: active.recommendedGpuLayers,
         use_mlock: true,
         use_mmap: true,
         use_progress_callback: true,
@@ -154,8 +318,29 @@ describe('ModelStore', () => {
       expect(store.loadProgress).toBe(100);
     });
 
+    it('passes stepped-down context and q8_0 KV cache when gateResult recommends it', async () => {
+      (DeviceInfo.getTotalMemory as any).mockResolvedValueOnce(7.0 * 1024 * 1024 * 1024);
+      const tightModel = {
+        ...getModelById('qwen25-1.5b-q4km')!,
+        fileSizeBytes: 5 * 1024 * 1024 * 1024,
+        kvCacheMbPer1kTokens: 64,
+      };
+      await store.profileAndGate(tightModel);
+      (RNFS.exists as any).mockResolvedValue(true);
+
+      await store.loadModel();
+
+      expect(initLlama).toHaveBeenCalledWith(
+        expect.objectContaining({
+          n_ctx: tightModel.recommendedContextLength,
+          cache_type_k: 'q8_0',
+          cache_type_v: 'q8_0',
+        }),
+      );
+    });
+
     it('releases native context cleanly on unloadModel', async () => {
-      await store.profileAndGate();
+      await store.profileAndSelectBestModel();
       await store.loadModel();
 
       await store.unloadModel();
@@ -174,7 +359,7 @@ describe('ModelStore', () => {
     });
 
     it('runs completion with streaming token callback and returns generation metrics', async () => {
-      await store.profileAndGate();
+      await store.profileAndSelectBestModel();
       await store.loadModel();
 
       (mockContext.completion as any).mockImplementation(
@@ -211,7 +396,7 @@ describe('ModelStore', () => {
     });
 
     it('handles stopGeneration by aborting lease and invoking context.stopCompletion', async () => {
-      await store.profileAndGate();
+      await store.profileAndSelectBestModel();
       await store.loadModel();
 
       let resolveCompletion: any;
@@ -241,7 +426,7 @@ describe('ModelStore', () => {
     });
 
     it('prevents use-after-free crash by safely stopping in-flight generation on unloadModel', async () => {
-      await store.profileAndGate();
+      await store.profileAndSelectBestModel();
       await store.loadModel();
 
       let resolveCompletion: any;
@@ -290,7 +475,7 @@ describe('ModelStore', () => {
 
   describe('dispose', () => {
     it('cancels active operations, unloads model, and resets all observable state', async () => {
-      await store.profileAndGate();
+      await store.profileAndSelectBestModel();
       await store.loadModel();
 
       await store.dispose();
