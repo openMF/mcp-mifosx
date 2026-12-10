@@ -1195,30 +1195,56 @@ def test_an_expired_claim_is_not_kept(client, registration):
 
 
 def test_a_claim_that_expires_while_its_keep_waits_is_not_kept(client):
-    """The keep waits for the opportunity's lock; the claim expires meanwhile, so it is not kept."""
+    """The keep waits for the opportunity's lock while the claim is live; the claim expires meanwhile, so
+    once the keep gets the lock, it is not kept."""
     opportunity = qualified_opportunity(client)
     opportunity_id = uuid.UUID(opportunity["id"])
     con = store.connect()
     try:
-        claim_id = store.claim_registration(con, opportunity_id, 2, "registration")[0]
+        claim_id, claimed = store.claim_registration(con, opportunity_id, 3, "registration")
     finally:
         con.close()
+    expires = claimed["registration_claimed_until"]
     blocker = store.connect()
     blocker.run("START TRANSACTION")
     blocker.run("SELECT 1 FROM opportunities WHERE id = :id FOR UPDATE", id=opportunity_id)
+    outcome = {}
 
     def keep_it():
         con = store.connect()
         try:
-            store.keep_registration(con, opportunity_id, claim_id, "error", "registration")
+            outcome["row"] = store.keep_registration(con, opportunity_id, claim_id, "error", "registration")
+        except BaseException as e:  # for the test to raise
+            outcome["error"] = e
         finally:
             con.close()
     waiting = threading.Thread(target=keep_it)
+    # Outside the blocker's transaction, which would see one snapshot of pg_stat_activity
+    watcher = store.connect()
     waiting.start()
-    time.sleep(2.5)
-    blocker.run("COMMIT")
-    blocker.close()
-    waiting.join(10)
+    try:
+        # The keep waits on the opportunity's lock, and the claim is still live then: its transaction
+        # began before the claim expired, so now() would have kept it
+        for _ in range(100):
+            waits = watcher.run("SELECT clock_timestamp(), count(*) FROM pg_stat_activity"
+                                " WHERE datname = current_database() AND wait_event_type = 'Lock'")[0]
+            if waits[1]:
+                break
+            time.sleep(0.05)
+        assert waits[1] == 1, "the keep never waited for the opportunity's lock"
+        assert waits[0] < expires, "the claim expired before the keep waited for the lock"
+        # The lock is held until the claim has expired
+        while watcher.run("SELECT clock_timestamp()")[0][0] <= expires:
+            time.sleep(0.1)
+    finally:
+        watcher.close()
+        blocker.run("COMMIT")
+        blocker.close()
+        waiting.join(10)
+    assert not waiting.is_alive(), "the keep did not finish"
+    if "error" in outcome:
+        raise outcome["error"]
+    assert "row" in outcome
     assert [running for running, _ in claims_of(opportunity)] == [True]
     assert not [e for e in events(client, opportunity) if e["action"] == "registration_kept"]
 
