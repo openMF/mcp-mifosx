@@ -1623,7 +1623,8 @@ workflows:
           // (webhook_reply: after_completion).
           // Uses the "los-registration" credential (raw JSON): { baseUrl, access_token },
           // the LOS's registration token: it may read an opportunity, its documents
-          // and events, claim it and register it; nothing else.
+          // and events, claim it (and keep or release the claim) and register it;
+          // nothing else.
           fn(async state => {
             const id = (state.data || {}).opportunity_id;
             const done = (decision, extra = {}) => ({ result: { decision, opportunityId: id, reasons: [], ...extra } });
@@ -1634,15 +1635,24 @@ workflows:
             // released, the officer can neither move the opportunity nor change what the
             // registration compares, so nothing it writes in Fineract is left there for an
             // opportunity the LOS then refuses to register. Everything below reads the
-            // opportunity under the claim. A claim another run holds is taken over.
+            // opportunity under the claim. One run registers at a time: while another
+            // run's claim runs, the LOS refuses this one, and nothing is written.
             let claimed;
             try {
               claimed = (await post(`/opportunities/${id}/registration/claim`, {})(state)).data;
             } catch (e) {
               if (e.statusCode === 404) return done('invalid', { reasons: [{ code: 'unknown_opportunity', detail: `no opportunity ${id}` }] });
               if (e.statusCode !== 409) throw e;
-              // Only a qualified opportunity is claimed
+              // Only a qualified opportunity is claimed: one still qualified is another run's
               const now = (await get(`/opportunities/${id}`)(state)).data;
+              if (now.stage === 'qualified') {
+                let body = e.body;
+                if (typeof body === 'string') {
+                  try { body = JSON.parse(body); } catch (_) { body = null; }
+                }
+                const detail = (body && body.detail) || e.message;
+                return done('in_progress', { externalId: now.external_id, stage: now.stage, reasons: [{ code: 'in_progress', detail }] });
+              }
               return done('not_qualified', { externalId: now.external_id, stage: now.stage });
             }
             const opportunity = claimed.opportunity;
@@ -1743,9 +1753,10 @@ workflows:
           // result, and an error is kept in `failed`, for that job to fail the run with
           // it. That job releases the claim after an error only while no loan
           // application can exist for the opportunity (`loanMayExist`): once one may (it
-          // was found, or its request was sent), the claim stays until it expires, so
-          // the opportunity cannot be discarded with the loan pending in Fineract. A
-          // rerun meanwhile reuses the loan and records it.
+          // was found, or its request was sent), it keeps the claim, which holds the
+          // opportunity until it expires, so it cannot be discarded with the loan
+          // pending in Fineract. A rerun meanwhile may claim it, reuse the loan and
+          // record it.
           // Uses the "fineract-registration" credential (raw JSON):
           //   { baseUrl, username, password, tenantId, productId, officeId, tls }
           fn(async state => {
@@ -1955,7 +1966,7 @@ workflows:
               if (!notes.some(n => String(n.note || '').startsWith(marker))) {
                 await post(`/loans/${loanId}/notes`, { note }, opts)(state);
               }
-              return { opportunity, clientId, loanId };
+              return { opportunity, clientId, loanId, claimId: state.claimId };
             } catch (e) {
               return { failed: (e && e.message) || String(e), opportunity: state.opportunity, claimId: state.claimId,
                 loanMayExist };
@@ -1975,9 +1986,10 @@ workflows:
           // sends it to a person. The same ids again change nothing, so a rerun after
           // a lost reply is safe. A recording that fails keeps the claim: the loan is
           // in Fineract, so the opportunity must not move until a rerun records it, or
-          // the claim expires. When the second job stopped, or failed before any loan
-          // could exist, this one releases the claim for it (the first job releases
-          // its own).
+          // the claim expires; a rerun may claim it meanwhile. When the second job
+          // stopped, or failed before any loan could exist, this one releases the
+          // claim for it (the first job releases its own); when it failed once a loan
+          // may exist, this one keeps it.
           // Uses the "los-registration" credential, like the first job.
           fn(async state => {
             const release = async (opportunityId, claimId, reasonCode) => {
@@ -1987,8 +1999,19 @@ workflows:
                 // It expires on its own (LOS_REGISTRATION_CLAIM_SECONDS)
               }
             };
+            // The opportunity stays held, but a rerun may claim it. Best effort: a claim
+            // that is not kept still runs, and refuses a rerun until it expires.
+            const keep = async (opportunityId, claimId, reasonCode) => {
+              try {
+                await post(`/opportunities/${opportunityId}/registration/claim/${claimId}/keep`, {},
+                  { query: { reason_code: reasonCode } })(state);
+              } catch (e) {
+                // It expires on its own (LOS_REGISTRATION_CLAIM_SECONDS)
+              }
+            };
             if (state.failed) {
-              if (!state.loanMayExist) await release(state.opportunity.id, state.claimId, 'error');
+              if (state.loanMayExist) await keep(state.opportunity.id, state.claimId, 'error');
+              else await release(state.opportunity.id, state.claimId, 'error');
               throw new Error(state.failed);
             }
             if (state.result) {
@@ -1999,11 +2022,17 @@ workflows:
                 (state.result.reasons || []).map(r => r.code).join(',') || '-');
               return state.result;
             }
-            const { opportunity, clientId, loanId } = state;
+            const { opportunity, clientId, loanId, claimId } = state;
             const compared = {};
             for (const key of ['national_id', 'full_name', 'requested_amount', 'currency', 'term_months']) compared[key] = opportunity[key];
-            const registered = (await post(`/opportunities/${opportunity.id}/registration`,
-              { fineract_client_id: clientId, fineract_loan_id: loanId, compared })(state)).data;
+            let registered;
+            try {
+              registered = (await post(`/opportunities/${opportunity.id}/registration`,
+                { fineract_client_id: clientId, fineract_loan_id: loanId, compared })(state)).data;
+            } catch (e) {
+              await keep(opportunity.id, claimId, 'error');
+              throw e;
+            }
             console.log('registration', opportunity.external_id, 'client', clientId, 'loan', loanId);
             return { decision: 'registered', opportunityId: opportunity.id, externalId: opportunity.external_id,
               stage: registered.stage, clientId, loanId, reasons: [] };
