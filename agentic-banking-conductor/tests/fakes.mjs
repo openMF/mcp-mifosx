@@ -106,7 +106,7 @@ export async function fakeFineract() {
 /** An LOS with opportunities; `state` holds them, their documents, images and events. */
 export async function fakeLos() {
   const state = { opportunities: [], documents: {}, images: {}, events: {}, registrations: [], checks: [], assessments: [],
-    claims: [], releases: [], fail: new Set() };
+    claims: [], releases: [], keeps: [], fail: new Set() };
   const server = await stub(({ method, path, query, headers, body }) => {
     if (headers.authorization !== `Bearer ${LOS_TOKEN}`) return [401, { detail: "unauthorized" }];
     // A call a test makes fail ("GET /opportunities/<id>/events")
@@ -158,13 +158,17 @@ export async function fakeLos() {
       }
       return [201, { assessment: { id: body.id }, opportunity: o }];
     }
-    // Registration's claims, one per run, only of a qualified opportunity; `live` holds those not released
+    // Registration's claims, one per run, only of a qualified opportunity, and one running at a time;
+    // `live` holds those not released, `running` those not kept
     if (method === "POST" && (m = /^\/opportunities\/([^/]+)\/registration\/claim$/.exec(path))) {
       const o = find(m[1]);
       if (!o) return [404, { detail: "not found" }];
       if (o.stage !== "qualified") return [409, { detail: `only a qualified opportunity can be registered; this one is ${o.stage}` }];
+      if (state.claims.some((c) => c.id === o.id && c.live && c.running)) {
+        return [409, { detail: "another registration of this opportunity is under way, until 17:00:00 UTC or until it finishes" }];
+      }
       const claim = { claim_id: randomUUID(), claimed_until: "2026-12-03T17:00:00+00:00" };
-      state.claims.push({ id: o.id, claimId: claim.claim_id, live: true });
+      state.claims.push({ id: o.id, claimId: claim.claim_id, live: true, running: true });
       o.registration_claimed_until = claim.claimed_until;
       return [200, { ...claim, opportunity: { ...o } }];
     }
@@ -174,6 +178,13 @@ export async function fakeLos() {
       state.releases.push({ id: o.id, claimId: m[2], reasonCode: query.reason_code ?? null });
       for (const c of state.claims) if (c.claimId === m[2]) c.live = false;
       if (!state.claims.some((c) => c.id === o.id && c.live)) o.registration_claimed_until = null;
+      return [200, o];
+    }
+    // A run's keep: its claim still holds the opportunity, but no longer runs
+    if (method === "POST" && (m = /^\/opportunities\/([^/]+)\/registration\/claim\/([^/]+)\/keep$/.exec(path))) {
+      const o = find(m[1]);
+      state.keeps.push({ id: o.id, claimId: m[2], reasonCode: query.reason_code ?? null });
+      for (const c of state.claims) if (c.claimId === m[2] && c.live) c.running = false;
       return [200, o];
     }
     if (method === "POST" && (m = /^\/opportunities\/([^/]+)\/registration$/.exec(path))) {
