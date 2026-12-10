@@ -124,6 +124,10 @@ SCHEMA = (
     )
     """,
     "CREATE INDEX IF NOT EXISTS opportunity_registration_claims_opportunity ON opportunity_registration_claims (opportunity_id)",
+    # Whether the claim's run still writes to Fineract: one run at a time does. A run that failed
+    # once its loan application may exist keeps its claim (keep_registration), which still holds
+    # the opportunity but lets a run asked again claim it. Added to a table made before it.
+    "ALTER TABLE opportunity_registration_claims ADD COLUMN IF NOT EXISTS running boolean NOT NULL DEFAULT true",
 )
 # A document without its image, for listings and replies.
 DOCUMENT_COLUMNS = ("id, opportunity_id, kind, content_type, size, sha256, uploaded_at, uploaded_by,"
@@ -206,22 +210,74 @@ def _set(con, opportunity_id, values: dict) -> dict:
                  id=opportunity_id, **values)[0]
 
 
-def create(con: pg8000.native.Connection, fields: dict, actor: str) -> dict:
-    """Creates an opportunity in stage `new`; `external_id` defaults to opp-<id>."""
+def _insert(con: pg8000.native.Connection, fields: dict, actor: str) -> dict:
+    """create()'s insert and its event, in the caller's transaction."""
     opportunity_id = uuid.uuid4()
     values = {**fields, "external_id": fields.get("external_id") or f"opp-{opportunity_id}"}
     columns = ", ".join(["id", *values])
     placeholders = ", ".join([":id", *(f":{column}" for column in values)])
-    with _transaction(con):
-        try:
-            row = _rows(con, f"INSERT INTO opportunities ({columns}) VALUES ({placeholders}) RETURNING *",
-                        id=opportunity_id, **values)[0]
-        except DatabaseError as e:
-            if e.args and isinstance(e.args[0], dict) and e.args[0].get("C") == "23505":
-                raise rules.Conflict(f"an opportunity with external_id {values['external_id']} already exists") from None
-            raise
-        _event(con, opportunity_id, actor, "created", {"fields": sorted(fields)}, to_stage=row["stage"])
+    try:
+        row = _rows(con, f"INSERT INTO opportunities ({columns}) VALUES ({placeholders}) RETURNING *",
+                    id=opportunity_id, **values)[0]
+    except DatabaseError as e:
+        if e.args and isinstance(e.args[0], dict) and e.args[0].get("C") == "23505":
+            raise rules.Conflict(f"an opportunity with external_id {values['external_id']} already exists") from None
+        raise
+    _event(con, opportunity_id, actor, "created", {"fields": sorted(fields)}, to_stage=row["stage"])
     return row
+
+
+def create(con: pg8000.native.Connection, fields: dict, actor: str) -> dict:
+    """Creates an opportunity in stage `new`; `external_id` defaults to opp-<id>."""
+    with _transaction(con):
+        return _insert(con, fields, actor)
+
+
+# What a lead is matched on, for intake's locks
+INTAKE_KEYS = ("external_id", "national_id", "phone")
+
+
+def _set_aside(con, row: dict, stage: str, reason_code: str, reason_note: str, actor: str) -> dict:
+    """Moves a lead intake has just created out of new, with the event a stage move writes."""
+    moved = _set(con, row["id"], {"stage": stage, "reason_code": reason_code, "reason_note": reason_note})
+    _event(con, row["id"], actor, "stage", {"reason_code": reason_code}, from_stage=row["stage"], to_stage=stage)
+    return moved
+
+
+def intake(con: pg8000.native.Connection, fields: dict, actor: str) -> tuple[str, dict, dict | None]:
+    """A lead from a channel, recorded and set aside in one transaction: (outcome, opportunity,
+    duplicate_of). Outcomes: already_received (its external_id is known; nothing changes),
+    discarded (no phone or email), possible_duplicate (paused: an open or paused opportunity
+    has its CURP, or else its phone; duplicate_of names the newest), or created."""
+    with _transaction(con):
+        # Leads that share an external ID, a CURP or a phone wait for each other, so the
+        # second sees the first; taken in one order, so two leads never deadlock. The CURP
+        # and phone come normalised, so a lock is on the value as stored. A collision of
+        # two keys' hashes only makes two unrelated leads wait.
+        for key in sorted(f"{column}:{fields[column]}" for column in INTAKE_KEYS if fields.get(column)):
+            con.run("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))", key=key)
+        if fields.get("external_id"):
+            same = _rows(con, "SELECT * FROM opportunities WHERE external_id = :external_id",
+                         external_id=fields["external_id"])
+            if same:
+                return "already_received", same[0], None
+        row = _insert(con, fields, actor)
+        if not fields.get("phone") and not fields.get("email"):
+            # Nobody can contact the lead: kept for the numbers, not worked on
+            return "discarded", _set_aside(con, row, rules.DISCARDED, "no_contact", "No phone or email", actor), None
+        for on in ("national_id", "phone"):
+            if not fields.get(on):
+                continue
+            # Column names come from this module, never from the request.
+            found = _rows(con, f"SELECT external_id FROM opportunities WHERE {on} = :value AND id <> :id"
+                               " AND stage NOT IN (:registered, :discarded) ORDER BY created_at DESC, id LIMIT 1",
+                          value=fields[on], id=row["id"], registered=rules.REGISTERED, discarded=rules.DISCARDED)
+            if found:
+                # The same person in an open or paused opportunity: a person decides
+                match = {"external_id": found[0]["external_id"], "on": on}
+                return "possible_duplicate", _set_aside(con, row, rules.PAUSED, "possible_duplicate",
+                                                        f"Matches {match['external_id']} on {on}", actor), match
+        return "created", row, None
 
 
 def get(con: pg8000.native.Connection, opportunity_id: uuid.UUID) -> dict:
@@ -257,10 +313,15 @@ def update(con: pg8000.native.Connection, opportunity_id: uuid.UUID, changes: di
 
 
 def change_stage(con, opportunity_id, target: str, reason_code: str | None, reason_note: str | None, actor: str,
-                 may_move=None) -> dict:
-    """`may_move(current, target)` raises to refuse a move the caller may not make."""
+                 may_move=None, compared: dict | None = None) -> dict:
+    """`may_move(current, target)` raises to refuse a move the caller may not make. `compared`
+    holds the opportunity as the caller read it to decide the move; the move is refused if any
+    of it changed. It is checked first: a move another caller already made is a change."""
     with _transaction(con):
         current = _locked(con, opportunity_id)
+        changed = sorted(field for field, value in (compared or {}).items() if current[field] != value)
+        if changed:
+            raise rules.Conflict(f"the opportunity's {' and '.join(changed)} changed since it was read")
         if may_move:
             may_move(current["stage"], target)
         _check_not_claimed(con, current)
@@ -330,17 +391,27 @@ def _latest_claim(con, opportunity_id):
 
 def claim_registration(con, opportunity_id, seconds: int, actor: str) -> tuple[uuid.UUID, dict]:
     """Claims a qualified opportunity for one registration run, before it writes to Fineract: while
-    any run's claim is live, the stage and the fields registration compares may not change. Each run
-    has its own claim, ended by recording the registration (every claim), by the run releasing it,
-    or after `seconds` (a run that died). Returns the claim's id and the opportunity."""
+    any run's claim is live, the stage and the fields registration compares may not change. One run
+    writes at a time: while another run's claim is live and running, the claim is refused (409), so
+    two runs never write the same client, document, loan application and note. A kept claim (a run
+    that failed once its loan application may exist) does not refuse it. Each run has its own claim,
+    ended by recording the registration (every claim), by the run releasing it, or after `seconds`
+    (a run that died). Returns the claim's id and the opportunity."""
     claim_id = uuid.uuid4()
     with _transaction(con):
         row = _locked(con, opportunity_id)
         rules.check_open(row["stage"])
         rules.check_registration(row["stage"])
         # From the clock once the row is locked, not the transaction's start (now()): a wait for the
-        # lock must not shorten the claim
-        until = con.run("SELECT clock_timestamp()")[0][0] + datetime.timedelta(seconds=seconds)
+        # lock must not shorten the claim, nor count a claim that ended during the wait as live
+        clock = con.run("SELECT clock_timestamp()")[0][0]
+        running = con.run("SELECT max(claimed_until) FROM opportunity_registration_claims"
+                          " WHERE opportunity_id = :id AND running AND claimed_until > :clock",
+                          id=opportunity_id, clock=clock)[0][0]
+        if running is not None:
+            raise rules.Conflict("another registration of this opportunity is under way, until "
+                                 f"{running.astimezone(datetime.timezone.utc):%H:%M:%S} UTC or until it finishes")
+        until = clock + datetime.timedelta(seconds=seconds)
         con.run("INSERT INTO opportunity_registration_claims (id, opportunity_id, claimed_until) VALUES (:id, :opportunity_id, :until)",
                 id=claim_id, opportunity_id=opportunity_id, until=until)
         row = _set(con, opportunity_id, {"registration_claimed_until": _latest_claim(con, opportunity_id)})
@@ -359,6 +430,24 @@ def release_registration(con, opportunity_id, claim_id: uuid.UUID, reason_code: 
             return row
         row = _set(con, opportunity_id, {"registration_claimed_until": _latest_claim(con, opportunity_id)})
         _event(con, opportunity_id, actor, "registration_released", {"reason_code": reason_code} if reason_code else {})
+    return row
+
+
+def keep_registration(con, opportunity_id, claim_id: uuid.UUID, reason_code: str | None, actor: str) -> dict:
+    """Keeps one run's claim when it failed once its loan application may exist in Fineract: the claim
+    still holds the opportunity until it expires or a registration is recorded, but its run no longer
+    writes, so a run asked again may claim it, reuse the loan and record it. An unknown, released,
+    expired or already kept claim changes nothing."""
+    with _transaction(con):
+        row = _locked(con, opportunity_id)
+        # From the clock once the row is locked, not the transaction's start (now()): a claim that
+        # expired during the wait for the lock is not kept
+        kept = con.run("UPDATE opportunity_registration_claims SET running = false WHERE id = :id"
+                       " AND opportunity_id = :opportunity_id AND running AND claimed_until > clock_timestamp() RETURNING id",
+                       id=claim_id, opportunity_id=opportunity_id)
+        if not kept:
+            return row
+        _event(con, opportunity_id, actor, "registration_kept", {"reason_code": reason_code} if reason_code else {})
     return row
 
 

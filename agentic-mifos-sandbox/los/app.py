@@ -105,12 +105,29 @@ class OpportunityCreate(ApplicantFields):
         return self
 
 
+class StageCompared(BaseModel):
+    """The opportunity as the caller read it to decide this move."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    stage: Stage
+    national_id: str | None
+    full_name: str | None
+    phone: str | None
+    requested_amount: Decimal | None
+    currency: str | None
+    term_months: int | None
+    productive_use: str | None
+
+
 class StageChange(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     stage: Stage
     reason_code: ReasonCode | None = Field(None, description="Required for paused and discarded, e.g. not_interested")
     reason_note: ReasonNote | None = None
+    compared: StageCompared | None = Field(
+        None, description="The opportunity as the decision read it: refused (409) if any of it changed since. Required for eligibility")
 
 
 class RegistrationCompared(BaseModel):
@@ -163,6 +180,17 @@ class Opportunity(BaseModel):
 
 class OpportunityList(BaseModel):
     opportunities: list[Opportunity]
+
+
+class DuplicateOf(BaseModel):
+    external_id: str
+    on: Literal["national_id", "phone"]
+
+
+class IntakeResult(BaseModel):
+    outcome: Literal["created", "discarded", "possible_duplicate", "already_received"]
+    opportunity: Opportunity
+    duplicate_of: DuplicateOf | None = Field(None, description="For possible_duplicate: the newest open or paused match")
 
 
 class RegistrationClaim(BaseModel):
@@ -366,6 +394,16 @@ def create_opportunity(who: Annotated[auth.Who, auth.change("create")], body: Op
     return store.create(con, body.model_dump(exclude_none=True), who.actor)
 
 
+@app.post("/opportunities/intake", response_model=IntakeResult)
+def intake_lead(who: Annotated[auth.Who, auth.change("intake")], body: OpportunityCreate, con: Con):
+    """A lead from a channel, recorded and set aside in one transaction, so two leads for one
+    person, or one lead sent twice, cannot pass each other: `already_received` (its
+    external_id is known; nothing changes), `discarded` (no phone or email), `possible_duplicate`
+    (paused: an open or paused opportunity has its CURP, or else its phone) or `created`."""
+    outcome, opportunity, duplicate_of = store.intake(con, body.model_dump(exclude_none=True), who.actor)
+    return {"outcome": outcome, "opportunity": opportunity, "duplicate_of": duplicate_of}
+
+
 @app.get("/opportunities", response_model=OpportunityList, dependencies=[auth.allow("search")])
 def search_opportunities(
     con: Con,
@@ -404,8 +442,11 @@ def edit_opportunity(who: Annotated[auth.Who, auth.change("edit")], opportunity_
 
 @app.post("/opportunities/{opportunity_id}/stage", response_model=Opportunity)
 def change_stage(who: Annotated[auth.Who, auth.change("stage")], opportunity_id: UUID, body: StageChange, con: Con):
+    if auth.CALLERS[who.caller].moves_compared and body.compared is None:
+        raise rules.Invalid(f"{who.caller} must send compared: the opportunity as its decision read it")
     return store.change_stage(con, opportunity_id, body.stage, body.reason_code, body.reason_note, who.actor,
-                              may_move=partial(auth.check_move, who.caller))
+                              may_move=partial(auth.check_move, who.caller),
+                              compared=body.compared.model_dump() if body.compared else None)
 
 
 @app.post("/opportunities/{opportunity_id}/consents/{kind}", response_model=Opportunity)
@@ -442,8 +483,10 @@ def claim_seconds() -> int:
 def claim_registration(who: Annotated[auth.Who, auth.change("claim")], opportunity_id: UUID, con: Con):
     """Claims a qualified opportunity for registration, before it writes to Fineract. Until the registration is
     recorded, the claim released, or `claimed_until`, the stage and the CURP, name, amount, currency and term cannot
-    change (409), so a discard or an edit cannot leave in Fineract what the LOS would then refuse. Each run has its
-    own claim, and the opportunity is held while any is live. Refused (409) unless the opportunity is qualified."""
+    change (409), so a discard or an edit cannot leave in Fineract what the LOS would then refuse. One run writes at a
+    time: refused (409) while another run's claim is live and running, naming when it ends. Each run has its own
+    claim, and the opportunity is held while any is live, a kept one included. Refused (409) unless the opportunity
+    is qualified."""
     claim_id, opportunity = store.claim_registration(con, opportunity_id, claim_seconds(), who.actor)
     return {"claim_id": claim_id, "claimed_until": opportunity["registration_claimed_until"], "opportunity": opportunity}
 
@@ -454,6 +497,15 @@ def release_registration(who: Annotated[auth.Who, auth.change("claim")], opportu
     """Releases a run's claim when it stopped before recording the registration (`reason_code`, e.g.
     needs_review). Only that run's: another run's claim still holds the opportunity."""
     return store.release_registration(con, opportunity_id, claim_id, reason_code, who.actor)
+
+
+@app.post("/opportunities/{opportunity_id}/registration/claim/{claim_id}/keep", response_model=Opportunity)
+def keep_registration(who: Annotated[auth.Who, auth.change("claim")], opportunity_id: UUID, claim_id: UUID, con: Con,
+                      reason_code: ReasonCode | None = None):
+    """Keeps a run's claim when it failed once its loan application may exist in Fineract (`reason_code`, e.g.
+    error): the opportunity stays held until the claim expires or a registration is recorded, but a registration
+    asked again may claim it, reuse the loan and record it. An unknown, released or expired claim changes nothing."""
+    return store.keep_registration(con, opportunity_id, claim_id, reason_code, who.actor)
 
 
 # The image is the request body; /docs offers a file picker for it.

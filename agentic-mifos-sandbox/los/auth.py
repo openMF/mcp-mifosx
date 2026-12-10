@@ -21,12 +21,13 @@ ACTIONS = {
     "search": "search opportunities",
     "read": "read an opportunity",
     "create": "create opportunities",
+    "intake": "record leads, set aside at once as a possible duplicate or with no way to contact",
     "edit": "edit opportunities",
     "stage": "move opportunities between stages",
     "consent": "record consents",
     "opt_out": "record opt-outs",
     "register": "record registrations",
-    "claim": "claim an opportunity for registration and release it",
+    "claim": "claim an opportunity for registration, and keep or release the claim",
     "events": "read the audit trail",
     "upload": "upload documents",
     "documents": "list documents",
@@ -45,20 +46,22 @@ class Permissions:
     shared: bool = False
     # The stage moves allowed, as (stages from, stages to); None allows any.
     moves: tuple[frozenset[str], frozenset[str]] | None = None
+    # Its stage moves must carry `compared`: the opportunity as its decision read it.
+    moves_compared: bool = False
 
 
 CALLERS = {
     # The OpenFn intake job: records leads, and sets aside at once the ones it
-    # cannot take (duplicates, no way to contact). It never moves one forward.
-    "intake": Permissions(
-        frozenset({"search", "create", "stage"}),
-        moves=(frozenset({"new"}), frozenset({rules.PAUSED, rules.DISCARDED})),
-    ),
+    # cannot take (duplicates, no way to contact), in one call (POST
+    # /opportunities/intake). It reads no other opportunity and moves none.
+    "intake": Permissions(frozenset({"intake"})),
     # The OpenFn eligibility workflow: checks one qualifying opportunity, then
     # moves it on to documents or pauses it with the reason. Never further.
+    # Its move carries what the decision read, so one made on data that changed meanwhile is refused.
     "eligibility": Permissions(
         frozenset({"read", "stage"}),
         moves=(frozenset({"qualifying"}), frozenset({"documents", rules.PAUSED})),
+        moves_compared=True,
     ),
     # The OpenFn identity workflow: reads the newest identity document of an
     # opportunity in documents, records what its check found, then moves the
@@ -71,7 +74,8 @@ CALLERS = {
     # documents and its audit trail (for Credit's note in Fineract), and the
     # identity document's image it attaches to the Fineract client, and records
     # the Fineract client and loan application it created. Moves no stage itself. It claims
-    # the opportunity before it writes to Fineract, and releases the claim if it stops.
+    # the opportunity before it writes to Fineract, and releases the claim if it stops, or
+    # keeps it if it fails once the loan application may exist.
     "registration": Permissions(frozenset({"read", "documents", "document_content", "events", "register", "claim"})),
     # The OpenFn assessment workflow: reads an opportunity in assessing and records
     # its assessment, whose only move is a reject to paused. Approving is a proposal

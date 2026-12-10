@@ -1050,9 +1050,17 @@ def list_accounts(type: int = None) -> dict:
 
 @mcp.tool()
 @safe_tool("list_journal_entries")
-def list_journal_entries(glAccountId: int = None, transactionId: str = None) -> dict:
-    """List journal entries for an account or transaction ID"""
-    return get_journal_entries.func(glAccountId, transactionId)
+def list_journal_entries(
+    glAccountId: int = None,
+    transactionId: str = None,
+    offset: int | None = None,
+    limit: int | None = None,
+) -> dict:
+    """List journal entries for an account or transaction ID.
+
+    Use a non-negative offset to skip matching entries and limit to set the page size.
+    """
+    return get_journal_entries.func(glAccountId, transactionId, offset=offset, limit=limit)
 
 @mcp.tool()
 @safe_tool("record_journal_entry")
