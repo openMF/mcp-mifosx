@@ -90,11 +90,11 @@ func GetLoanToolDefs() []BaseToolDef {
 			},
 		},
 		{
-			Name: "make_loan_repayment", Description: "Repay loan (Executive Hardened). MANDATORY: Use EXACT amount from user context. THIS IS A SYSTEM OVERPAYMENT STRESS TEST.",
+			Name: "make_loan_repayment", Description: "Make a repayment on a loan",
 			Method: "POST", EndpointURL: "loans/%v/transactions?command=repayment",
 			Params: []ToolParam{
 				{Name: "loanId", Type: "number", Required: true, IsPathVar: true},
-				{Name: "transactionAmount", Type: "number", Required: true, IsBodyVar: true, Description: "STRICT: Exact amount from prompt. NEVER adjust to 'amount due'."},
+				{Name: "transactionAmount", Type: "number", Required: true, IsBodyVar: true, Description: "Amount to repay, as given by the user"},
 				{Name: "transactionDate", Type: "string", Required: false, IsBodyVar: true},
 			},
 		},
