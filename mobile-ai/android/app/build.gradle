@@ -33,18 +33,11 @@ android {
         versionCode 1
         versionName "0.1.0"
 
-        // ── llama.cpp / OpenCL GPU acceleration flags ────────────────
-        // These CMake flags enable OpenCL compute on Qualcomm Adreno GPUs.
-        // Required for on-device inference with GPU offloading.
-        externalNativeBuild {
-            cmake {
-                // Enable OpenCL backend and large buffer allocations on Adreno (>256MB)
-                arguments "-DGGML_OPENCL=ON", "-DGGML_OPENCL_ADRENO_LARGE_BUFFER=ON"
-            }
-        }
+        // Note: @pocketpalai/llama.rn manages its own CMake / prebuilt jniLibs
+        // (including librnllama_v8_2_dotprod_i8mm_opencl.so with Adreno kernels).
+        // Toggle `rnllamaBuildFromSource` in gradle.properties to rebuild from C++.
 
-
-        // NDK ABI filters — only 64-bit architectures
+        // NDK ABI filters — only 64-bit architectures (matches reactNativeArchitectures)
         ndk {
             abiFilters "arm64-v8a", "x86_64"
         }
@@ -82,23 +75,23 @@ android {
             signingConfig signingConfigs.release
         }
 
-        // Production debug variant — optimized builds with debug symbols
+        // Production debug variant — release-like JS bundle with debug signing
         prodDebug {
             initWith release
             debuggable true
+            minifyEnabled false
             signingConfig signingConfigs.debug
             matchingFallbacks = ['release']
         }
     }
 
-    // ── C++ / NDK Configuration ──────────────────────────────────────
-    // llama.rn builds llama.cpp from source via CMake.
-    // These settings ensure the OpenCL backend is compiled.
+    // ── Native Packaging Configuration ───────────────────────────────
+    // Preserve all prebuilt/compiled llama.rn CPU and OpenCL JNI libraries.
     packagingOptions {
         // Prevent duplicate libc++_shared.so from multiple native deps
         pickFirst '**/libc++_shared.so'
-        // Keep the llama.rn native library
-        doNotStrip '**/librnllama.so'
+        // Keep all llama.rn native library variants (CPU + OpenCL)
+        doNotStrip '**/librnllama*.so'
     }
 }
 

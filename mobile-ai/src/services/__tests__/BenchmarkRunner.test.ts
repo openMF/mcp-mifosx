@@ -91,4 +91,27 @@ describe('BenchmarkRunner', () => {
     expect(summary.runs[0].run).toBe(1);
     expect(summary.runs[0].result).toEqual(mockResults[0]);
   });
+
+  it('does not start subsequent runs after benchmark is cancelled on backgrounding', async () => {
+    const controller = new AbortController();
+    (modelStore as any).startBenchmark = jest.fn(() => controller.signal);
+    (modelStore as any).endBenchmark = jest.fn();
+
+    (modelStore.generate as any).mockImplementationOnce(async () => {
+      controller.abort();
+      return {
+        text: 'Partial',
+        tokensGenerated: 5,
+        tokPerSec: 10,
+        ttftMs: 100,
+        totalMs: 500,
+        peakMemoryMb: 0,
+        stopped: true,
+      };
+    });
+
+    await expect(runBenchmark(3, 128)).rejects.toThrow('Benchmark cancelled.');
+    expect(modelStore.generate).toHaveBeenCalledTimes(1);
+    expect((modelStore as any).endBenchmark).toHaveBeenCalledTimes(1);
+  });
 });
