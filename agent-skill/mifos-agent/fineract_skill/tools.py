@@ -548,7 +548,14 @@ TOOL_REGISTRY: list[ToolSpec] = [
         parameters=[
             ToolParam("account_id", "integer", "Savings account ID."),
             ToolParam("amount", "number", "Charge amount."),
-            ToolParam("charge_id", "integer", "Charge definition ID.", required=False, default=1),
+            ToolParam(
+                "charge_id",
+                "integer",
+                "Id of one of this tenant's savings charges. Leave it out only to be told the "
+                "active savings charges.",
+                required=False,
+                default=None,
+            ),
         ],
     ),
     ToolSpec(
