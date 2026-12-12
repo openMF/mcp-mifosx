@@ -117,3 +117,23 @@ def validate_input(tool_name: str, params: Dict[str, Any]) -> None:
     if tool_name == "create_new_center":
         _require_non_blank_str(params, "name")
         _require_positive_int(params, "officeId")
+
+    if tool_name == "update_existing_loan":
+        _require_positive_int(params, "loanId")
+        if params.get("principal") is not None:
+            _require_positive_number(params, "principal")
+        if params.get("months") is not None:
+            _require_positive_int(params, "months")
+        if params.get("productId") is not None:
+            _require_positive_int(params, "productId")
+
+    if tool_name == "create_new_charge":
+        _require_non_blank_str(params, "name")
+        _require_positive_number(params, "amount")
+
+    if tool_name == "update_existing_charge":
+        _require_positive_int(params, "chargeId")
+        if params.get("name") is not None:
+            _require_non_blank_str(params, "name")
+        if params.get("amount") is not None:
+            _require_positive_number(params, "amount")
