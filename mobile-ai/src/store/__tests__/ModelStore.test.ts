@@ -602,33 +602,35 @@ describe('ModelStore', () => {
       expect(store.state).toBe('idle');
     });
 
-    it('releases context if unloadModel is called while initLlama is pending', async () => {
-      await store.profileAndSelectBestModel();
-      (RNFS.exists as any).mockResolvedValue(true);
+    it.each(['unloadModel', 'handleMemoryWarning'] as const)(
+      'releases context if %s is called while initLlama is pending', async (action) => {
+        await store.profileAndSelectBestModel();
+        (RNFS.exists as any).mockResolvedValue(true);
 
-      let resolveInit: any;
-      (initLlama as any).mockImplementationOnce(
-        () =>
-          new Promise(resolve => {
-            resolveInit = resolve;
-          }),
-      );
+        let resolveInit: any;
+        (initLlama as any).mockImplementationOnce(
+          () =>
+            new Promise(resolve => {
+              resolveInit = resolve;
+            }),
+        );
 
-      const loadPromise = store.loadModel();
-      await new Promise(resolve => setImmediate(resolve));
-      expect(store.state).toBe('loading');
+        const loadPromise = store.loadModel();
+        await new Promise(resolve => setImmediate(resolve));
+        expect(store.state).toBe('loading');
 
-      // Simulate App unmount calling unloadModel() while initLlama is still resolving
-      await store.unloadModel();
-      expect(store.state).toBe('idle');
+        // Both unmount and memory pressure must invalidate the pending load.
+        await store[action]();
+        expect(store.state).toBe('idle');
 
-      resolveInit(mockContext);
-      await loadPromise;
+        resolveInit(mockContext);
+        await loadPromise;
 
-      expect(mockContext.release).toHaveBeenCalledTimes(1);
-      expect(store.state).toBe('idle');
-      expect(store.isReady).toBe(false);
-    });
+        expect(mockContext.release).toHaveBeenCalledTimes(1);
+        expect(store.state).toBe('idle');
+        expect(store.isReady).toBe(false);
+      },
+    );
 
     it('aborts generation before native completion if stopGeneration runs during chat formatting', async () => {
       let resolveFormat: any;

@@ -942,12 +942,12 @@ export class ModelStore {
   }
 
   /**
-   * Release native context on OS memory-pressure warnings before Android LMK
-   * terminates the process.
+   * Cancel pending loads and release loaded contexts on OS memory pressure.
+   * A cancelled native initialization is released when it finishes.
    */
   async handleMemoryWarning(): Promise<void> {
-    if (this.context) {
-      console.warn('[ModelStore] Memory warning received — unloading native context.');
+    if (this.context || this.state === 'loading') {
+      console.warn('[ModelStore] Memory warning received — unloading model.');
       await this.unloadModel();
     }
   }
