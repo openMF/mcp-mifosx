@@ -124,8 +124,16 @@ def get_overdue_loans(client_id: int):
     loans = response.get("pageItems", response) if isinstance(response, dict) else response
     overdue = []
     for loan in (loans if isinstance(loans, list) else []):
-        summary = loan.get("summary", {})
-        if summary.get("totalOverdue", 0) > 0 or loan.get("inArrears", False):
+        if not isinstance(loan, dict):
+            continue
+        summary = loan.get("summary") or {}
+        if not isinstance(summary, dict):
+            summary = {}
+        # totalOverdue is null on loans with no arrears figure. dict.get's default
+        # does not apply when the key is present, and None > 0 raises TypeError.
+        raw_overdue = summary.get("totalOverdue")
+        overdue_amount = raw_overdue if isinstance(raw_overdue, (int, float)) and not isinstance(raw_overdue, bool) else 0
+        if overdue_amount > 0 or loan.get("inArrears") is True:
             overdue.append({
                 "loanId": loan.get("id"),
                 "accountNo": loan.get("accountNo"),
