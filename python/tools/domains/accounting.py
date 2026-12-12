@@ -5,6 +5,7 @@
 
 import logging
 import math
+from decimal import Decimal
 
 from langchain_core.tools import tool
 
@@ -72,6 +73,7 @@ def create_journal_entry(office_id: int, date: str, credits: list, debits: list,
     credits/debits format: [{"glAccountId": 1, "amount": 100}]
     currency_code is the entry's currency (e.g. "USD"). Fineract requires it, and it differs per
     tenant, so it is not guessed.
+    Total debits must equal total credits.
     """
     if isinstance(office_id, bool) or not isinstance(office_id, int) or office_id <= 0:
         return {"error": "office_id must be a positive integer."}
@@ -87,6 +89,10 @@ def create_journal_entry(office_id: int, date: str, credits: list, debits: list,
     debits_err = _validate_journal_items(debits, "debit")
     if debits_err:
         return debits_err
+    total_debits = sum(Decimal(str(item["amount"])) for item in debits)
+    total_credits = sum(Decimal(str(item["amount"])) for item in credits)
+    if total_debits != total_credits:
+        return {"error": f"Total debits ({total_debits}) must equal total credits ({total_credits})."}
     logger.info("[Tool] Creating Journal Entry...")
     payload = {
         "officeId": office_id,
