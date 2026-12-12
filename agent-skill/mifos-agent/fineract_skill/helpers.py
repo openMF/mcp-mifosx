@@ -80,6 +80,25 @@ def invalid_payment_type(payment_type_id: int | None, recovery: str) -> str | No
     return None
 
 
+def is_reversed(transaction: dict) -> bool:
+    """Whether Fineract marks a loan or savings transaction as undone.
+
+    Fineract keeps an undone transaction in the account's history and books opposite
+    journal entries for it, so it is still listed but no longer counts towards the
+    balance. The flag has a different name per account type: savings transactions
+    carry ``reversed`` (``SavingsAccountTransactionData``) and loan transactions carry
+    ``manuallyReversed`` (``LoanTransactionData``). Both are checked, so neither kind
+    is missed.
+
+    Parameters
+    ----------
+    transaction : dict
+        One entry of the ``transactions`` list Fineract returns for a loan or a
+        savings account.
+    """
+    return bool(transaction.get("reversed") or transaction.get("manuallyReversed"))
+
+
 def safe_result(data: dict | list | None, *, error: str | None = None) -> dict:
     """Wrap a raw Fineract response into a standardised agent-friendly
     envelope.

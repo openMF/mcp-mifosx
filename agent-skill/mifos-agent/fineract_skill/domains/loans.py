@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 from fineract_skill.client import FineractClient, FineractError
-from fineract_skill.helpers import fineract_today, fmt_date, invalid_payment_type, safe_result
+from fineract_skill.helpers import fineract_today, fmt_date, invalid_payment_type, is_reversed, safe_result
 
 # ── Read ───────────────────────────────────────────────────────────────
 
@@ -90,6 +90,9 @@ def get_repayment_schedule(client: FineractClient, loan_id: int) -> dict[str, An
 def get_loan_transactions(client: FineractClient, loan_id: int) -> dict[str, Any]:
     """Get the transaction history for a loan (repayments, disbursements, charges).
 
+    Transactions Fineract marks as reversed (undone) are left out: they stay in
+    Fineract's list for the audit trail but no longer count towards the loan.
+
     Parameters
     ----------
     loan_id : int
@@ -112,6 +115,7 @@ def get_loan_transactions(client: FineractClient, loan_id: int) -> dict[str, Any
                     "runningBalance": t.get("outstandingLoanBalance"),
                 }
                 for t in txns
+                if not is_reversed(t)
             ],
         })
     except FineractError as exc:
