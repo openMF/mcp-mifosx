@@ -5,7 +5,7 @@
 
 import logging
 import math
-from decimal import Decimal
+from decimal import Decimal, localcontext
 
 from langchain_core.tools import tool
 
@@ -89,8 +89,11 @@ def create_journal_entry(office_id: int, date: str, credits: list, debits: list,
     debits_err = _validate_journal_items(debits, "debit")
     if debits_err:
         return debits_err
-    total_debits = sum(Decimal(str(item["amount"])) for item in debits)
-    total_credits = sum(Decimal(str(item["amount"])) for item in credits)
+    with localcontext() as ctx:
+        # The default 28 digits can round a real difference away. Accepted amounts span float range.
+        ctx.prec = 1000
+        total_debits = sum(Decimal(str(item["amount"])) for item in debits)
+        total_credits = sum(Decimal(str(item["amount"])) for item in credits)
     if total_debits != total_credits:
         return {"error": f"Total debits ({total_debits}) must equal total credits ({total_credits})."}
     logger.info("[Tool] Creating Journal Entry...")
