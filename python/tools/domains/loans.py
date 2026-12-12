@@ -321,8 +321,13 @@ def make_loan_repayment(loan_id: int, amount: float, payment_type_id: Optional[i
     return fineract_client.execute_post(f"loans/{loan_id}/transactions?command=repayment", payload)
 
 @tool
-def apply_late_fee(loan_id: int, fee_amount: float, charge_id: int = 2):
-    """Answers: 'Apply a late fee to the last missed installment'"""
+def apply_late_fee(loan_id: int, fee_amount: float, charge_id: Optional[int] = None):
+    """Answers: 'Apply a late fee to the last missed installment'
+    charge_id is which loan charge to apply. Ids differ per tenant, so none is assumed."""
+    # A missing id used to fall through as charge 2, which is a different fee on another tenant.
+    if isinstance(charge_id, bool) or not isinstance(charge_id, int) or charge_id <= 0:
+        return {"error": "charge_id is required to apply a late fee, and it must be a positive integer. "
+                         "Charge ids are tenant-specific, so none is assumed."}
     # The fee amount is financial data; log the action, never the value.
     logger.info(f"[Tool] Applying a late fee to Loan #{loan_id}...")
     today = get_fineract_today()
