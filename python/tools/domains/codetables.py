@@ -21,6 +21,15 @@ def list_codes():
     return fineract_client.execute_get("codes")
 
 @tool
+def get_code(code_id: int) -> dict:
+    """Answers: 'Show me code ID 4' -- one code definition (id, name, systemDefined).
+    Used to tell an unknown code from an empty one: Fineract answers 404 for an
+    unknown code here, while /codes/{id}/codevalues returns an empty list for it.
+    Needs the READ_CODE permission, which is separate from READ_CODEVALUE."""
+    logger.info(f"[Tool] Fetching code #{code_id}...")
+    return fineract_client.execute_get(f"codes/{code_id}")
+
+@tool
 def get_code_values(code_id: int):
     """Answers: 'Show me the values for code ID 4' or 'What are the gender options?'
     Use list_codes() first to find the code ID, then use this to get its dropdown values."""
