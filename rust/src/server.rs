@@ -72,7 +72,7 @@ impl MifosMcpServer {
     async fn list_client_collaterals(&self, Parameters(req): Parameters<collaterals::ClientIdReq>) -> Result<CallToolResult, McpError> { collaterals::list_client_collaterals(&self.adapter, req).await }
     #[tool(description = "Retrieve a specific client collateral")]
     async fn get_client_collateral(&self, Parameters(req): Parameters<collaterals::ClientCollateralIdReq>) -> Result<CallToolResult, McpError> { collaterals::get_client_collateral(&self.adapter, req).await }
-    #[tool(description = "Create a client collateral")]
+    #[tool(description = "Attach collateral to a client. Pass collateral_type_id from Collateral Management. Without it, nothing is saved unless exactly one type is configured and it fits the description; the error lists the types to ask the user about. Never creates collateral types.")]
     async fn create_client_collateral(&self, Parameters(req): Parameters<collaterals::CreateClientCollateralReq>) -> Result<CallToolResult, McpError> { collaterals::create_client_collateral(&self.adapter, req).await }
     #[tool(description = "Update a client collateral")]
     async fn update_client_collateral(&self, Parameters(req): Parameters<collaterals::UpdateClientCollateralReq>) -> Result<CallToolResult, McpError> { collaterals::update_client_collateral(&self.adapter, req).await }
@@ -138,7 +138,7 @@ impl MifosMcpServer {
     async fn list_loan_collaterals(&self, Parameters(req): Parameters<collaterals::LoanIdReq>) -> Result<CallToolResult, McpError> { collaterals::list_loan_collaterals(&self.adapter, req).await }
     #[tool(description = "Retrieve a specific loan collateral")]
     async fn get_loan_collateral(&self, Parameters(req): Parameters<collaterals::LoanCollateralIdReq>) -> Result<CallToolResult, McpError> { collaterals::get_loan_collateral(&self.adapter, req).await }
-    #[tool(description = "Create a loan collateral")]
+    #[tool(description = "Attach collateral to a loan. Pass collateral_type_id from the LoanCollateral code. Without it, nothing is saved unless the loan allows exactly one type and it fits the description; the error lists the types to ask the user about. Never creates code values.")]
     async fn create_loan_collateral(&self, Parameters(req): Parameters<collaterals::CreateLoanCollateralReq>) -> Result<CallToolResult, McpError> { collaterals::create_loan_collateral(&self.adapter, req).await }
     #[tool(description = "Update a loan collateral")]
     async fn update_loan_collateral(&self, Parameters(req): Parameters<collaterals::UpdateLoanCollateralReq>) -> Result<CallToolResult, McpError> { collaterals::update_loan_collateral(&self.adapter, req).await }
