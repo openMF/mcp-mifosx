@@ -1,5 +1,5 @@
 # Build stage (runs natively on $BUILDPLATFORM; no emulation needed for multi-arch)
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine AS builder
 
 ARG TARGETOS=linux
 ARG TARGETARCH
