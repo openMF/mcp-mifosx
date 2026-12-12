@@ -78,6 +78,27 @@ def test_repayment_schedule_shows_the_loans_currency() -> None:
     assert result["periods"][0]["totalDue"] == 1800.0
 
 
+def test_repayment_schedule_shows_penalties_separately_from_fees() -> None:
+    result = _call(mcp_server.get_repayment_sched, {
+        "repaymentSchedule": {
+            "currency": MXN,
+            "periods": [
+                {"period": 1, "principalDue": 100, "interestDue": 10, "feeChargesDue": 5,
+                 "penaltyChargesDue": 15, "totalDueForPeriod": 130},
+                {"period": 2, "penaltyChargesDue": None},
+                {"period": 3},
+            ],
+        },
+    }, loanId=9)
+
+    first_period, null_penalty, missing_penalty = result["periods"]
+    assert first_period["feesDue"] == 5
+    assert first_period["penaltiesDue"] == 15
+    assert first_period["totalDue"] == 130
+    assert null_penalty["penaltiesDue"] == 0
+    assert missing_penalty["penaltiesDue"] == 0
+
+
 def test_loan_history_shows_the_loans_currency() -> None:
     result = _call(mcp_server.get_loan_hist, {
         "accountNo": "01", "status": {"value": "Active"}, "currency": MXN,
