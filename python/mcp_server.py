@@ -10,7 +10,7 @@ from typing import Optional
 import fastmcp
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
-from pydantic import StrictInt
+from pydantic import StrictFloat, StrictInt
 
 # 1. Provide an MCP-specific Logger
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - [MCP Server] %(message)s')
@@ -398,7 +398,7 @@ def close_client_profile(clientId: int, closureReasonId: Optional[int] = None) -
 
 @mcp.tool()
 @safe_tool("update_existing_client")
-def update_existing_client(clientId: int, firstname: Optional[str] = None, lastname: Optional[str] = None,
+def update_existing_client(clientId: StrictInt, firstname: Optional[str] = None, lastname: Optional[str] = None,
                           mobileNo: Optional[str] = None, externalId: Optional[str] = None) -> dict:
     """Update an existing client's details.
     Validates clientId exists before executing."""
@@ -410,7 +410,7 @@ def update_existing_client(clientId: int, firstname: Optional[str] = None, lastn
 
 @mcp.tool()
 @safe_tool("delete_client_profile")
-def delete_client_profile(clientId: int) -> dict:
+def delete_client_profile(clientId: StrictInt) -> dict:
     """Delete a client profile.
     Validates clientId exists before executing."""
     check = get_client_details.func(clientId)
@@ -842,10 +842,10 @@ def reschedule_loan_app(loanId: int, rescheduleFromDate: str, adjustedDueDate: s
 @mcp.tool()
 @safe_tool("update_existing_loan")
 def update_existing_loan(
-    loanId: int,
-    principal: Optional[float] = None,
-    months: Optional[int] = None,
-    productId: Optional[int] = None,
+    loanId: StrictInt,
+    principal: Optional[StrictFloat] = None,
+    months: Optional[StrictInt] = None,
+    productId: Optional[StrictInt] = None,
 ) -> dict:
     """Update a draft or submitted loan application.
     Validates loanId exists and is in editable state before executing.
@@ -862,7 +862,7 @@ def update_existing_loan(
 
 @mcp.tool()
 @safe_tool("delete_loan_app")
-def delete_loan_app(loanId: int) -> dict:
+def delete_loan_app(loanId: StrictInt) -> dict:
     """Delete a draft or submitted loan application.
     Validates loanId exists and is in deletable state before executing.
     Only pending/submitted loans can be deleted."""
@@ -1153,7 +1153,7 @@ def get_charge(chargeId: int) -> dict:
 
 @mcp.tool()
 @safe_tool("create_new_charge")
-def create_new_charge(name: str, amount: float, currencyCode: str = "USD",
+def create_new_charge(name: str, amount: StrictFloat, currencyCode: str = "USD",
                       chargeAppliesTo: int = 1, chargeTimeType: int = 2,
                       chargeCalculationType: int = 1, isPenalty: bool = False,
                       isActive: bool = True) -> dict:
@@ -1166,7 +1166,7 @@ def create_new_charge(name: str, amount: float, currencyCode: str = "USD",
 
 @mcp.tool()
 @safe_tool("update_existing_charge")
-def update_existing_charge(chargeId: int, name: str = None, amount: float = None,
+def update_existing_charge(chargeId: StrictInt, name: str = None, amount: StrictFloat = None,
                            isActive: bool = None) -> dict:
     """Update an existing charge definition"""
     return update_charge_domain.func(chargeId, name, amount, isActive)
