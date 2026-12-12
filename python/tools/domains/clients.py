@@ -222,12 +222,19 @@ def update_client(
     mobile_no: Optional[str] = None,
     external_id: Optional[str] = None,
 ):
-    """Answers: 'Update client #5 firstname to John' or 'Change mobile number for client 123'"""
+    """Answers: 'Update client #5 firstname to John' or 'Change mobile number for client 123'
+    At least one of firstname, lastname, mobile_no or external_id is required; without one
+    nothing is sent and an error is returned."""
     logger.info(f"[Tool] Updating Client #{client_id}...")
 
     # Validate client_id
     if not isinstance(client_id, int) or client_id <= 0:
         return {"error": f"Invalid client_id: {client_id}. Must be a positive integer."}
+
+    # Checked before the payload is filled with the client's current values: after that
+    # it always holds fields, and a PUT of unchanged values comes back as a success
+    if all(field is None for field in (firstname, lastname, mobile_no, external_id)):
+        return {"error": "Provide at least one field to update: firstname, lastname, mobile_no, external_id."}
 
     # Validate string inputs are non-empty if provided
     if firstname is not None and (not isinstance(firstname, str) or firstname.strip() == ""):
@@ -256,10 +263,6 @@ def update_client(
 
     # Remove None values
     payload = {k: v for k, v in payload.items() if v is not None}
-
-    # Ensure payload is not empty (only locale and dateFormat)
-    if len(payload) <= 2:
-        return {"error": "No valid fields to update. Provide at least one: firstname, lastname, mobile_no, external_id."}
 
     return fineract_client.execute_put(f"clients/{client_id}", payload)
 
