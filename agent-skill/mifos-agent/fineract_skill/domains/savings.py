@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 from fineract_skill.client import FineractClient, FineractError
+from fineract_skill.domains.products import product_required
 from fineract_skill.helpers import fineract_today, fmt_date, invalid_payment_type, safe_result
 
 # ── Read ───────────────────────────────────────────────────────────────
@@ -75,7 +76,7 @@ def create_savings_account(
     client: FineractClient,
     client_id: int,
     *,
-    product_id: int = 1,
+    product_id: int | None = None,
 ) -> dict[str, Any]:
     """Create a new savings account for a client.
 
@@ -83,9 +84,12 @@ def create_savings_account(
     ----------
     client_id : int
         Client to open the account for.
-    product_id : int
-        Savings product ID. Default ``1``.
+    product_id : int or None
+        One of this tenant's savings products. Fineract requires one; without it
+        nothing is created and the configured savings products are returned to ask from.
     """
+    if product_id is None:
+        return product_required(client, "savings")
     today = fineract_today()
     payload = {
         "clientId": client_id,

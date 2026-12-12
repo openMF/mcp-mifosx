@@ -212,8 +212,8 @@ The `to_mcp_schema()` method exports `readOnly` and `destructive` as MCP-standar
 | `get_repayment_schedule` | Get repayment schedule | `loan_id: int` | — | — |
 | `get_loan_transactions` | Get transaction history | `loan_id: int` | — | — |
 | `get_loan_template` | Get pre-filled loan template | `client_id: int` | `product_id: int` | — |
-| `create_loan` | Create individual loan | `client_id: int`, `principal: float`, `months: int` | `product_id=1` | — |
-| `create_group_loan` | Create group loan | `group_id: int`, `principal: float`, `months: int` | `product_id=1` | — |
+| `create_loan` | Create individual loan | `client_id: int`, `principal: float`, `months: int` | `product_id` (leave out to list the products) | — |
+| `create_group_loan` | Create group loan | `group_id: int`, `principal: float`, `months: int` | `product_id` (leave out to list the products) | — |
 | `approve_and_disburse_loan` | Approve and disburse | `loan_id: int` | `amount: float` | — |
 | `reject_loan` | Reject a pending loan | `loan_id: int` | `note: str` | — |
 | `make_repayment` | Make a loan repayment | `loan_id: int`, `amount: float` | — | — |
@@ -230,7 +230,7 @@ The `to_mcp_schema()` method exports `readOnly` and `destructive` as MCP-standar
 |---|---|---|---|---|
 | `get_savings_account` | Get savings details | `account_id: int` | — | — |
 | `get_savings_transactions` | Get transaction history | `account_id: int` | — | — |
-| `create_savings_account` | Create savings account | `client_id: int` | `product_id=1` | — |
+| `create_savings_account` | Create savings account | `client_id: int` | `product_id` (leave out to list the products) | — |
 | `approve_and_activate_savings` | Approve and activate | `account_id: int` | — | — |
 | `close_savings_account` | Close savings account | `account_id: int` | — | — |
 | `deposit` | Deposit into savings | `account_id: int`, `amount: float` | — | — |

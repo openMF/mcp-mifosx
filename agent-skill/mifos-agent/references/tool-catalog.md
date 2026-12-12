@@ -32,8 +32,8 @@ Complete list of all 66 tools organized by domain. Each entry shows the tool nam
 | `get_repayment_schedule` | Get repayment schedule | `loan_id: int` | — |
 | `get_loan_transactions` | Get transaction history | `loan_id: int` | — |
 | `get_loan_template` | Get pre-filled loan template | `client_id: int` | `product_id: int` |
-| `create_loan` | Create individual loan application | `client_id: int`, `principal: float`, `months: int` | `product_id: int=1` |
-| `create_group_loan` | Create group loan application | `group_id: int`, `principal: float`, `months: int` | `product_id: int=1` |
+| `create_loan` | Create individual loan application | `client_id: int`, `principal: float`, `months: int` | `product_id: int` (leave out to list the products) |
+| `create_group_loan` | Create group loan application | `group_id: int`, `principal: float`, `months: int` | `product_id: int` (leave out to list the products) |
 | `approve_and_disburse_loan` | Approve and disburse in one action | `loan_id: int` | `amount: float` |
 | `reject_loan` | Reject a pending loan | `loan_id: int` | `note: str` |
 | `make_repayment` | Make a loan repayment | `loan_id: int`, `amount: float` | — |
@@ -50,7 +50,7 @@ Complete list of all 66 tools organized by domain. Each entry shows the tool nam
 |---|---|---|---|
 | `get_savings_account` | Get savings account details | `account_id: int` | — |
 | `get_savings_transactions` | Get transaction history | `account_id: int` | — |
-| `create_savings_account` | Create new savings account | `client_id: int` | `product_id: int=1` |
+| `create_savings_account` | Create new savings account | `client_id: int` | `product_id: int` (leave out to list the products) |
 | `approve_and_activate_savings` | Approve and activate in one action | `account_id: int` | — |
 | `close_savings_account` | Close a savings account | `account_id: int` | — |
 | `deposit` | Deposit into savings | `account_id: int`, `amount: float` | — |
