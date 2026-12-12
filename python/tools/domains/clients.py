@@ -225,8 +225,8 @@ def update_client(
     """Answers: 'Update client #5 firstname to John' or 'Change mobile number for client 123'"""
     logger.info(f"[Tool] Updating Client #{client_id}...")
 
-    # Validate client_id
-    if not isinstance(client_id, int) or client_id <= 0:
+    # Validate client_id (bool subclasses int in Python)
+    if isinstance(client_id, bool) or not isinstance(client_id, int) or client_id <= 0:
         return {"error": f"Invalid client_id: {client_id}. Must be a positive integer."}
 
     # Validate string inputs are non-empty if provided
@@ -266,8 +266,8 @@ def update_client(
 @tool
 def delete_client(client_id: int):
     """Answers: 'Delete client #123' or 'Remove client profile'"""
-    # Validate client_id
-    if not isinstance(client_id, int) or client_id <= 0:
+    # Validate client_id (bool subclasses int in Python)
+    if isinstance(client_id, bool) or not isinstance(client_id, int) or client_id <= 0:
         return {"error": f"Invalid client_id: {client_id}. Must be a positive integer."}
 
     # Check client exists and get status
