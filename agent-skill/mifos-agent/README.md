@@ -365,7 +365,7 @@ Tests use `respx` to mock all HTTP requests — no live Fineract instance requir
 | `/clients/{id}/documents` | GET | `clients` |
 | `/clients/{id}/charges` | GET, POST | `clients` |
 | `/clients/{id}/transactions` | GET | `clients` |
-| `/clients/{id}/addresses` | GET | `clients` |
+| `/client/{id}/addresses` | GET | `clients` |
 | `/search` | GET | `clients` |
 | `/loans` | GET, POST, PUT, DELETE | `loans` |
 | `/loans/{id}/transactions` | POST | `loans` |
