@@ -91,6 +91,7 @@ export class ModelStore {
   private unloadPromise: Promise<void> | null = null;
   private loadTokenCounter: number = 0;
   private activeLoadToken: number | null = null;
+  private initializationPending: boolean = false;
   private benchmarkAbortController: AbortController | null = null;
   private downloadJobId: number | null = null;
   private downloadTokenCounter: number = 0;
@@ -436,10 +437,16 @@ export class ModelStore {
    * Rejects immediately unless state is 'idle', and sets state to
    * 'loading' synchronously before any async work to prevent
    * concurrent loadModel calls from invoking initLlama twice.
+   * A cancelled initialization also blocks new loads until its context
+   * has been released.
    */
   async loadModel(): Promise<void> {
     if (this.state !== 'idle') {
       throw new Error(`Cannot load model in state '${this.state}'. Model must be in 'idle' state.`);
+    }
+
+    if (this.initializationPending) {
+      throw new Error('Previous model initialization is still pending.');
     }
 
     if (!this.activeModel) {
@@ -494,6 +501,7 @@ export class ModelStore {
       throw new Error(`Model file not found at ${modelPath}. Download it first.`);
     }
 
+    this.initializationPending = true;
     try {
       const gpuLayers = this.gateResult?.recommendedGpuLayers ?? 0;
       const contextLength =
@@ -564,6 +572,9 @@ export class ModelStore {
       });
       throw err;
     } finally {
+      runInAction(() => {
+        this.initializationPending = false;
+      });
       if (this.activeLoadToken === loadToken) {
         this.activeLoadToken = null;
       }
