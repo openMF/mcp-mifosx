@@ -394,17 +394,16 @@ from tools.registry import router
 
 # Load only tools needed for a specific query
 tools = router.route_intent("Show me the repayment schedule for loan 5")
-# → Returns only the Loans domain tools (10 tools)
+# → Returns only the tools of the domains the query touches (e.g. Loans)
 
 # Or load a specific domain directly
-savings_tools = router.get_domain("savings")   # 9 tools
-staff_tools   = router.get_domain("staff")     # 4 tools
+savings_tools = router.get_domain("savings")
 
 # Or get everything when you need it all
-all_tools = router.get_all_tools()             # All 48+ tools
+all_tools = router.get_all_tools()             # Every tool across all domains
 ```
 
-Available domains: `clients`, `groups`, `loans`, `savings`, `staff`, `accounting`
+Available domains: `clients`, `groups`, `loans`, `savings`, `staff`, `accounting`, `reports`, `products`, `charges`, `codetables`
 
 ### Option 3 — Fork and Remove Tools (Advanced)
 

@@ -23,6 +23,7 @@ from tools.domains.clients import (
     create_client,
     create_client_identifier,
     create_group,
+    delete_client,
     get_client_accounts,
     get_client_addresses,
     get_client_charges,
@@ -32,6 +33,7 @@ from tools.domains.clients import (
     get_client_transactions,
     get_group_details,
     search_clients_by_name,
+    update_client,
     update_client_mobile,
 )
 from tools.domains.codetables import get_code_values, list_codes, list_datatables
@@ -45,15 +47,19 @@ from tools.domains.groups import (
     add_group_member,
     create_center,
     get_center,
+    get_group,
     list_centers,
     list_groups,
 )
+from tools.domains.groups import create_group as create_group_domain
 from tools.domains.loans import (
     apply_late_fee,
     approve_and_disburse_loan,
     create_group_loan,
     create_loan,
+    delete_loan,
     get_loan_details,
+    get_loan_history,
     get_loan_template,
     get_overdue_loans,
     get_repayment_schedule,
@@ -62,6 +68,7 @@ from tools.domains.loans import (
     reschedule_loan,
     undo_loan_approval,
     undo_loan_disbursal,
+    update_loan,
     waive_interest,
 )
 from tools.domains.products import (
@@ -90,26 +97,31 @@ class DomainRegistry:
 
     def __init__(self):
         """Seed the domain map with the tool lists per domain key."""
+        # Every @tool in tools/domains belongs to one of these lists: a tool
+        # missing from all of them is invisible to route_intent()/get_domain()
+        # consumers. tests/test_registry_completeness.py fails on such a tool.
         self.domain_map = {
             "clients": [
                 search_clients_by_name, get_client_details, get_client_accounts,
                 create_client, activate_client, update_client_mobile, close_client,
+                update_client, delete_client,
                 create_group, get_group_details, get_client_identifiers,
                 create_client_identifier, get_client_documents, get_client_charges,
                 apply_client_charge, get_client_transactions, get_client_addresses,
                 validate_capture_quality, upload_client_document, verify_client_details
             ],
             "groups": [
-                list_groups, activate_group, add_group_member,
-                list_centers, get_center, create_center
+                list_groups, get_group, create_group_domain, activate_group,
+                add_group_member, list_centers, get_center, create_center
             ],
             "loans": [
-                get_loan_details, get_repayment_schedule, create_loan,
-                approve_and_disburse_loan, reject_loan_application,
+                get_loan_details, get_repayment_schedule, get_loan_history,
+                create_loan, approve_and_disburse_loan, reject_loan_application,
                 make_loan_repayment, apply_late_fee, waive_interest,
                 get_overdue_loans, create_group_loan,
                 undo_loan_approval, undo_loan_disbursal,
-                get_loan_template, reschedule_loan
+                get_loan_template, reschedule_loan,
+                update_loan, delete_loan
             ],
             "savings": [
                 get_savings_account, get_savings_transactions, create_savings_account,
