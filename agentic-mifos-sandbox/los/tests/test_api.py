@@ -447,7 +447,7 @@ def test_every_route_but_health_needs_a_token(client):
               .replace("{claim_id}", str(uuid.uuid4())).replace("{kind}", "bureau"))
              for route in app.app.routes if isinstance(route, APIRoute) and route.path != "/health"
              for method in route.methods]
-    assert len(calls) == 19
+    assert len(calls) == 21
     for method, path in calls:
         response = client.request(method, path)
         assert response.status_code == 401, (method, path, response.text)
@@ -1025,6 +1025,15 @@ def keep(client, opportunity, claim_id, headers, reason_code=None):
     return client.post(f"/opportunities/{opportunity['id']}/registration/claim/{claim_id}/keep{query}", headers=headers)
 
 
+def pend(client, opportunity, claim_id, headers):
+    return client.post(f"/opportunities/{opportunity['id']}/registration/claim/{claim_id}/pending", headers=headers)
+
+
+def reconcile(client, opportunity, reason_code="no_loan_in_fineract", headers=None):
+    query = f"?reason_code={reason_code}" if reason_code else ""
+    return client.post(f"/opportunities/{opportunity['id']}/registration/reconcile{query}", headers=headers)
+
+
 def claims_of(opportunity):
     """The opportunity's claims in the LOS, live or not: (running, claimed_until), oldest first."""
     con = store.connect()
@@ -1306,12 +1315,14 @@ def test_only_registration_may_claim_keep_or_release(client, registration, intak
     for headers in (None, intake, eligibility, identity, assessment):
         response = claim(client, opportunity, headers)
         assert response.status_code == 403, headers
-        assert response.json()["detail"].endswith("may not claim an opportunity for registration, and keep or release the claim")
+        assert response.json()["detail"].endswith("may not claim an opportunity for registration, and keep, release or mark pending the claim")
     claim_id = claim(client, opportunity, registration).json()["claim_id"]
     for headers in (None, intake, eligibility, identity, assessment):
         assert keep(client, opportunity, claim_id, headers).status_code == 403, headers
         assert release(client, opportunity, claim_id, headers).status_code == 403, headers
+        assert pend(client, opportunity, claim_id, headers).status_code == 403, headers
     assert [running for running, _ in claims_of(opportunity)] == [True]
+    assert opportunity_of(client, opportunity)["registration_pending"] is False
     assert opportunity_of(client, opportunity)["registration_claimed_until"] is not None
 
 
@@ -1342,6 +1353,190 @@ def test_running_is_added_to_claims_made_before_it(client, registration):
     finally:
         con.close()
     assert [running for running, _ in claims_of(opportunity)] == [True]
+    assert claim(client, opportunity, registration).status_code == 409
+
+
+# --- A pending registration: its loan application may be in Fineract (#771) ---------
+
+PENDING = "a loan application may be in Fineract for this opportunity"
+# Refused to mark pending: the run must not write
+ENDED = "this registration's claim has ended"
+
+
+def pended(client, registration):
+    """A qualified opportunity whose registration run marked its claim pending, and the claim."""
+    opportunity = qualified_opportunity(client)
+    claimed = claim(client, opportunity, registration).json()
+    response = pend(client, opportunity, claimed["claim_id"], registration)
+    assert response.status_code == 200, response.text
+    assert response.json()["registration_pending"] is True
+    return opportunity, claimed
+
+
+def test_a_pending_claim_holds_the_opportunity_past_its_time(client, registration):
+    """A run that dies once its loan application may exist: the opportunity stays held after its claim expires."""
+    opportunity, _ = pended(client, registration)
+    [marked] = [e for e in events(client, opportunity) if e["action"] == "registration_pending"]
+    assert (marked["actor"], marked["detail"]) == ("registration", {})
+    expire_claim(opportunity)
+    for refused in (move(client, opportunity, "discarded", reason_code="not_interested"),
+                    move(client, opportunity, "paused", reason_code="waiting"),
+                    client.patch(f"/opportunities/{opportunity['id']}", json={"term_months": 24})):
+        assert refused.status_code == 409
+        assert refused.json()["detail"].startswith(PENDING)
+    # What registration does not compare still changes
+    assert client.patch(f"/opportunities/{opportunity['id']}", json={"email": "ana@example.com"}).status_code == 200
+    assert opportunity_of(client, opportunity)["stage"] == "qualified"
+
+
+def test_a_rerun_records_a_pending_registration_once_the_dead_runs_turn_ends(client, registration):
+    opportunity, first = pended(client, registration)
+    # While the first run's turn lasts, a rerun is refused, as any second run
+    assert claim(client, opportunity, registration).status_code == 409
+    expire_claim(opportunity)
+    rerun = claim(client, opportunity, registration)
+    assert rerun.status_code == 200, rerun.text
+    assert rerun.json()["opportunity"]["registration_pending"] is True
+    # The rerun found the loan in Fineract and records it, which ends the hold
+    registered = registration_of(client, opportunity, headers=registration)
+    assert registered.status_code == 200, registered.text
+    assert (registered.json()["stage"], registered.json()["registration_pending"]) == ("registered", False)
+    assert claims_of(opportunity) == []
+
+
+def test_marking_pending_twice_changes_nothing(client, registration):
+    opportunity, claimed = pended(client, registration)
+    trail = events(client, opportunity)
+    response = pend(client, opportunity, claimed["claim_id"], registration)
+    assert (response.status_code, response.json()["registration_pending"]) == (200, True)
+    assert events(client, opportunity) == trail
+
+
+def test_a_claim_that_ended_is_not_marked_pending(client, registration):
+    """The run's turn ended (expired, released or kept), or the claim is not this opportunity's: refused, so the
+    run does not write its loan application."""
+    opportunity = qualified_opportunity(client)
+    other = qualified_opportunity(client)
+    others = claim(client, other, registration).json()["claim_id"]
+    expired = claim(client, opportunity, registration).json()["claim_id"]
+    expire_claim(opportunity)
+    released = claim(client, opportunity, registration).json()["claim_id"]
+    assert release(client, opportunity, released, registration).status_code == 200
+    kept = claim(client, opportunity, registration).json()["claim_id"]
+    assert keep(client, opportunity, kept, registration, reason_code="error").status_code == 200
+    trail = events(client, opportunity)
+    for claim_id in (str(uuid.uuid4()), expired, released, kept, others):
+        response = pend(client, opportunity, claim_id, registration)
+        assert response.status_code == 409, (claim_id, response.text)
+        assert response.json()["detail"].startswith(ENDED)
+    assert events(client, opportunity) == trail
+    assert opportunity_of(client, opportunity)["registration_pending"] is False
+    assert opportunity_of(client, other)["registration_pending"] is False
+
+
+def test_a_run_that_wrote_no_loan_releases_its_pending_claim(client, registration):
+    """A run stopped after marking pending but before the loan application (needs_review): it releases its claim."""
+    opportunity, claimed = pended(client, registration)
+    response = release(client, opportunity, claimed["claim_id"], registration, reason_code="needs_review")
+    assert response.status_code == 200, response.text
+    assert (response.json()["registration_pending"], response.json()["registration_claimed_until"]) == (False, None)
+    assert move(client, opportunity, "discarded", reason_code="not_interested").status_code == 200
+
+
+def test_a_kept_pending_claim_still_holds_and_lets_a_rerun_claim_it(client, registration):
+    opportunity, claimed = pended(client, registration)
+    assert keep(client, opportunity, claimed["claim_id"], registration, reason_code="error").status_code == 200
+    assert claims_of(opportunity) and opportunity_of(client, opportunity)["registration_pending"] is True
+    assert move(client, opportunity, "discarded", reason_code="not_interested").status_code == 409
+    rerun = claim(client, opportunity, registration).json()["claim_id"]
+    # The rerun stops before it writes: the kept pending claim still holds the opportunity
+    assert release(client, opportunity, rerun, registration, reason_code="needs_review").status_code == 200
+    assert opportunity_of(client, opportunity)["registration_pending"] is True
+
+
+def test_an_officer_reconciles_a_pending_registration(client, registration):
+    """No loan application in Fineract: the officer ends the hold, and the opportunity may change again."""
+    opportunity, _ = pended(client, registration)
+    expire_claim(opportunity)
+    response = reconcile(client, opportunity, headers={"X-Actor": "maria"})
+    assert response.status_code == 200, response.text
+    assert (response.json()["registration_pending"], response.json()["registration_claimed_until"]) == (False, None)
+    assert claims_of(opportunity) == []
+    [reconciled] = [e for e in events(client, opportunity) if e["action"] == "registration_reconciled"]
+    assert (reconciled["actor"], reconciled["detail"]) == ("officer:maria", {"reason_code": "no_loan_in_fineract"})
+    assert move(client, opportunity, "discarded", reason_code="not_interested").status_code == 200
+
+
+def test_reconcile_waits_for_a_run_that_still_writes(client, registration):
+    opportunity, claimed = pended(client, registration)
+    trail = events(client, opportunity)
+    response = reconcile(client, opportunity)
+    assert response.status_code == 409
+    until = datetime.datetime.fromisoformat(claimed["claimed_until"]).astimezone(datetime.timezone.utc)
+    assert response.json()["detail"] == (f"a registration of this opportunity is under way, until {until:%H:%M:%S} UTC "
+                                          "or until it finishes: reconcile it once it ends")
+    assert (events(client, opportunity), opportunity_of(client, opportunity)["registration_pending"]) == (trail, True)
+    # Kept (the run failed), it no longer writes: the officer may reconcile
+    assert keep(client, opportunity, claimed["claim_id"], registration, reason_code="error").status_code == 200
+    assert reconcile(client, opportunity, reason_code="loan_withdrawn").status_code == 200
+
+
+def test_reconciling_with_nothing_pending_changes_nothing(client):
+    opportunity = qualified_opportunity(client)
+    trail = events(client, opportunity)
+    response = reconcile(client, opportunity)
+    assert (response.status_code, response.json()["registration_pending"]) == (200, False)
+    assert events(client, opportunity) == trail
+
+
+def test_reconcile_needs_a_reason(client, registration):
+    opportunity, _ = pended(client, registration)
+    expire_claim(opportunity)
+    assert reconcile(client, opportunity, reason_code=None).status_code == 422
+    assert reconcile(client, opportunity, reason_code="Not A Code").status_code == 422
+    assert opportunity_of(client, opportunity)["registration_pending"] is True
+
+
+def test_only_an_officer_reconciles(client, registration, intake, eligibility, identity, assessment):
+    """Not the registration workflow either: a person checks Fineract first. And an officer may not mark pending."""
+    opportunity, claimed = pended(client, registration)
+    expire_claim(opportunity)
+    for headers in (registration, intake, eligibility, identity, assessment):
+        response = reconcile(client, opportunity, headers=headers)
+        assert response.status_code == 403, headers
+        assert response.json()["detail"].endswith("may not reconcile a registration whose loan application may be in Fineract")
+    assert pend(client, opportunity, claimed["claim_id"], None).status_code == 403
+    assert opportunity_of(client, opportunity)["registration_pending"] is True
+
+
+def test_officers_find_the_pending_registrations(client, registration):
+    pending, _ = pended(client, registration)
+    other = qualified_opportunity(client)
+
+    def found(**query):
+        response = client.get("/opportunities", params=query)
+        assert response.status_code == 200, response.text
+        return [o["id"] for o in response.json()["opportunities"]]
+    assert found(registration_pending="true") == [pending["id"]]
+    assert found(registration_pending="false") == [other["id"]]
+    assert set(found()) == {pending["id"], other["id"]}
+
+
+def test_pending_is_added_to_a_database_made_before_it(client, registration):
+    """An existing sandbox's claims and opportunities get `pending` when the LOS starts, as not pending."""
+    opportunity = qualified_opportunity(client)
+    assert claim(client, opportunity, registration).status_code == 200
+    con = store.connect()
+    try:
+        con.run("ALTER TABLE opportunity_registration_claims DROP COLUMN pending")
+        con.run("ALTER TABLE opportunities DROP COLUMN registration_pending")
+        store.create_schema(con)
+        pending = con.run("SELECT pending FROM opportunity_registration_claims WHERE opportunity_id = :id",
+                          id=uuid.UUID(opportunity["id"]))
+    finally:
+        con.close()
+    assert pending == [[False]]
+    assert opportunity_of(client, opportunity)["registration_pending"] is False
     assert claim(client, opportunity, registration).status_code == 409
 
 

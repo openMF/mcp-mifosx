@@ -174,6 +174,10 @@ class Opportunity(BaseModel):
     registration_claimed_until: datetime | None = Field(
         None, description="While a registration writes to Fineract: the stage and the fields it compares cannot change until "
                           "then (a time past is a claim that expired)")
+    registration_pending: bool = Field(
+        False, description="A registration may have written a loan application to Fineract without recording it: the "
+                           "stage and the fields it compares cannot change until a registration is recorded or an officer "
+                           "reconciles it, whatever registration_claimed_until says")
     created_at: datetime
     updated_at: datetime
 
@@ -411,9 +415,11 @@ def search_opportunities(
     phone: str | None = None,
     national_id: str | None = None,
     external_id: str | None = None,
+    registration_pending: bool | None = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ):
-    """Newest first. Phone and national ID match however they were typed."""
+    """Newest first. Phone and national ID match however they were typed. `registration_pending=true` finds the
+    opportunities to reconcile or register again."""
     filters = {}
     if stage:
         filters["stage"] = stage
@@ -426,6 +432,8 @@ def search_opportunities(
         filters["national_id"] = national_id.strip().upper()
     if external_id:
         filters["external_id"] = external_id
+    if registration_pending is not None:
+        filters["registration_pending"] = registration_pending
     return {"opportunities": store.search(con, filters, limit)}
 
 
@@ -485,8 +493,8 @@ def claim_registration(who: Annotated[auth.Who, auth.change("claim")], opportuni
     recorded, the claim released, or `claimed_until`, the stage and the CURP, name, amount, currency and term cannot
     change (409), so a discard or an edit cannot leave in Fineract what the LOS would then refuse. One run writes at a
     time: refused (409) while another run's claim is live and running, naming when it ends. Each run has its own
-    claim, and the opportunity is held while any is live, a kept one included. Refused (409) unless the opportunity
-    is qualified."""
+    claim, and the opportunity is held while any is live, a kept one included, and while any is pending, past
+    `claimed_until` too. Refused (409) unless the opportunity is qualified."""
     claim_id, opportunity = store.claim_registration(con, opportunity_id, claim_seconds(), who.actor)
     return {"claim_id": claim_id, "claimed_until": opportunity["registration_claimed_until"], "opportunity": opportunity}
 
@@ -506,6 +514,27 @@ def keep_registration(who: Annotated[auth.Who, auth.change("claim")], opportunit
     error): the opportunity stays held until the claim expires or a registration is recorded, but a registration
     asked again may claim it, reuse the loan and record it. An unknown, released or expired claim changes nothing."""
     return store.keep_registration(con, opportunity_id, claim_id, reason_code, who.actor)
+
+
+@app.post("/opportunities/{opportunity_id}/registration/claim/{claim_id}/pending", response_model=Opportunity)
+def pend_registration(who: Annotated[auth.Who, auth.change("claim")], opportunity_id: UUID, claim_id: UUID, con: Con):
+    """Marks a run's claim pending, just before it writes a loan application to Fineract: the opportunity is then
+    held with no time limit (`registration_pending`), until a registration is recorded or an officer reconciles it.
+    The run's turn to write still ends at `claimed_until`, so a registration asked again can record the loan. Refused
+    (409) unless the claim is live and its run still writes: the run must then not write. Repeating it changes
+    nothing."""
+    return store.pend_registration(con, opportunity_id, claim_id, who.actor)
+
+
+@app.post("/opportunities/{opportunity_id}/registration/reconcile", response_model=Opportunity)
+def reconcile_registration(who: Annotated[auth.Who, auth.change("reconcile")], opportunity_id: UUID, con: Con,
+                           reason_code: ReasonCode):
+    """For officers, once Fineract is checked: ends the hold of a registration whose loan application may be in
+    Fineract (`registration_pending`), when there is none for this opportunity or it was withdrawn there
+    (`reason_code`, e.g. no_loan_in_fineract, loan_withdrawn). If the loan application is there and right, ask for
+    the registration again instead: it records it. Refused (409) while a registration run still writes. With nothing
+    pending, nothing changes."""
+    return store.reconcile_registration(con, opportunity_id, reason_code, who.actor)
 
 
 # The image is the request body; /docs offers a file picker for it.

@@ -128,6 +128,14 @@ SCHEMA = (
     # once its loan application may exist keeps its claim (keep_registration), which still holds
     # the opportunity but lets a run asked again claim it. Added to a table made before it.
     "ALTER TABLE opportunity_registration_claims ADD COLUMN IF NOT EXISTS running boolean NOT NULL DEFAULT true",
+    # Whether the claim's run may have written a loan application to Fineract (pend_registration),
+    # marked just before it writes one. A pending claim holds the opportunity with no time limit,
+    # until a registration is recorded or an officer reconciles it (reconcile_registration); its
+    # run's turn to write still ends at claimed_until, so a run asked again can record the loan.
+    "ALTER TABLE opportunity_registration_claims ADD COLUMN IF NOT EXISTS pending boolean NOT NULL DEFAULT false",
+    # Whether any of the opportunity's claims is pending, kept with it so every answer shows it and
+    # officers can search for it (its stage is still qualified).
+    "ALTER TABLE opportunities ADD COLUMN IF NOT EXISTS registration_pending boolean NOT NULL DEFAULT false",
 )
 # A document without its image, for listings and replies.
 DOCUMENT_COLUMNS = ("id, opportunity_id, kind, content_type, size, sha256, uploaded_at, uploaded_by,"
@@ -182,7 +190,11 @@ def _locked(con: pg8000.native.Connection, opportunity_id: uuid.UUID) -> dict:
 
 def _check_not_claimed(con, row: dict) -> None:
     """Refuses a change while a registration holds a claim: until it records the registration,
-    every run releases its claim, or the claims expire (a run that died)."""
+    every run releases its claim, or the claims expire (a run that died). A pending claim (a loan
+    application may be in Fineract) does not expire: an officer reconciles it."""
+    if row["registration_pending"]:
+        raise rules.Conflict("a loan application may be in Fineract for this opportunity: ask for its registration "
+                             "again to record it, or reconcile the registration once Fineract is checked")
     until = row["registration_claimed_until"]
     if until is not None and until > _now(con):
         raise rules.Conflict("registration in Fineract is under way: the opportunity cannot change until "
@@ -377,7 +389,7 @@ def register(con, opportunity_id, client_id: int, loan_id: int, actor: str, comp
             raise rules.Conflict(f"the opportunity's {' and '.join(changed)} changed since the registration read them")
         con.run("DELETE FROM opportunity_registration_claims WHERE opportunity_id = :id", id=opportunity_id)
         row = _set(con, opportunity_id, {"stage": rules.REGISTERED, "fineract_client_id": client_id, "fineract_loan_id": loan_id,
-                                         "registration_claimed_until": None})
+                                         "registration_claimed_until": None, "registration_pending": False})
         _event(con, opportunity_id, actor, "registered", {"fineract_client_id": client_id, "fineract_loan_id": loan_id},
                from_stage="qualified", to_stage=rules.REGISTERED)
     return row
@@ -389,6 +401,13 @@ def _latest_claim(con, opportunity_id):
                    " WHERE opportunity_id = :id AND claimed_until > now()", id=opportunity_id)[0][0]
 
 
+def _claims(con, opportunity_id) -> dict:
+    """The opportunity's columns that sum up its claims, from the claims as they are now."""
+    pending = con.run("SELECT EXISTS (SELECT 1 FROM opportunity_registration_claims WHERE opportunity_id = :id AND pending)",
+                      id=opportunity_id)[0][0]
+    return {"registration_claimed_until": _latest_claim(con, opportunity_id), "registration_pending": pending}
+
+
 def claim_registration(con, opportunity_id, seconds: int, actor: str) -> tuple[uuid.UUID, dict]:
     """Claims a qualified opportunity for one registration run, before it writes to Fineract: while
     any run's claim is live, the stage and the fields registration compares may not change. One run
@@ -396,7 +415,8 @@ def claim_registration(con, opportunity_id, seconds: int, actor: str) -> tuple[u
     two runs never write the same client, document, loan application and note. A kept claim (a run
     that failed once its loan application may exist) does not refuse it. Each run has its own claim,
     ended by recording the registration (every claim), by the run releasing it, or after `seconds`
-    (a run that died). Returns the claim's id and the opportunity."""
+    (a run that died), unless it is pending (pend_registration): then an officer reconciles it.
+    Returns the claim's id and the opportunity."""
     claim_id = uuid.uuid4()
     with _transaction(con):
         row = _locked(con, opportunity_id)
@@ -421,21 +441,23 @@ def claim_registration(con, opportunity_id, seconds: int, actor: str) -> tuple[u
 
 def release_registration(con, opportunity_id, claim_id: uuid.UUID, reason_code: str | None, actor: str) -> dict:
     """Releases one run's claim, when it stopped before recording a registration. Another run's
-    claim still holds the opportunity: a run that lost a race releases only its own."""
+    claim still holds the opportunity: a run that lost a race releases only its own. A run releases
+    its pending claim only when it knows it wrote no loan application."""
     with _transaction(con):
         row = _locked(con, opportunity_id)
         released = con.run("DELETE FROM opportunity_registration_claims WHERE id = :id AND opportunity_id = :opportunity_id"
                            " RETURNING id", id=claim_id, opportunity_id=opportunity_id)
         if not released:
             return row
-        row = _set(con, opportunity_id, {"registration_claimed_until": _latest_claim(con, opportunity_id)})
+        row = _set(con, opportunity_id, _claims(con, opportunity_id))
         _event(con, opportunity_id, actor, "registration_released", {"reason_code": reason_code} if reason_code else {})
     return row
 
 
 def keep_registration(con, opportunity_id, claim_id: uuid.UUID, reason_code: str | None, actor: str) -> dict:
     """Keeps one run's claim when it failed once its loan application may exist in Fineract: the claim
-    still holds the opportunity until it expires or a registration is recorded, but its run no longer
+    still holds the opportunity until it expires (a pending one, until an officer reconciles it) or a
+    registration is recorded, but its run no longer
     writes, so a run asked again may claim it, reuse the loan and record it. An unknown, released,
     expired or already kept claim changes nothing."""
     with _transaction(con):
@@ -448,6 +470,51 @@ def keep_registration(con, opportunity_id, claim_id: uuid.UUID, reason_code: str
         if not kept:
             return row
         _event(con, opportunity_id, actor, "registration_kept", {"reason_code": reason_code} if reason_code else {})
+    return row
+
+
+def pend_registration(con, opportunity_id, claim_id: uuid.UUID, actor: str) -> dict:
+    """Marks one run's claim pending, just before the run writes a loan application to Fineract: the
+    opportunity is then held with no time limit, until a registration is recorded or an officer
+    reconciles it, so a run that dies or times out once the loan application may exist never leaves
+    it unprotected. Refused (409) unless the claim is live and its run still writes, so a run whose
+    claim ended never writes. A claim already pending changes nothing."""
+    with _transaction(con):
+        row = _locked(con, opportunity_id)
+        # From the clock once the row is locked, not the transaction's start (now()), as keep_registration
+        found = con.run("SELECT pending, running AND claimed_until > clock_timestamp() FROM opportunity_registration_claims"
+                        " WHERE id = :id AND opportunity_id = :opportunity_id", id=claim_id, opportunity_id=opportunity_id)
+        if not found or not found[0][1]:
+            raise rules.Conflict("this registration's claim has ended, so it may not write to Fineract: "
+                                 "ask for the registration again")
+        if found[0][0]:
+            return row
+        con.run("UPDATE opportunity_registration_claims SET pending = true WHERE id = :id", id=claim_id)
+        row = _set(con, opportunity_id, {"registration_pending": True})
+        _event(con, opportunity_id, actor, "registration_pending")
+    return row
+
+
+def reconcile_registration(con, opportunity_id, reason_code: str, actor: str) -> dict:
+    """Ends the hold of pending claims, once an officer has checked Fineract: there is no loan
+    application for the opportunity, or it was withdrawn there (`reason_code`). Every claim of the
+    opportunity ends. Refused (409) while a registration run still writes, so the hold is never
+    taken from under it. With nothing pending, nothing changes."""
+    with _transaction(con):
+        row = _locked(con, opportunity_id)
+        clock = con.run("SELECT clock_timestamp()")[0][0]
+        running = con.run("SELECT max(claimed_until) FROM opportunity_registration_claims"
+                          " WHERE opportunity_id = :id AND running AND claimed_until > :clock",
+                          id=opportunity_id, clock=clock)[0][0]
+        if running is not None:
+            raise rules.Conflict("a registration of this opportunity is under way, until "
+                                 f"{running.astimezone(datetime.timezone.utc):%H:%M:%S} UTC or until it finishes: "
+                                 "reconcile it once it ends")
+        if not row["registration_pending"]:
+            return row
+        con.run("DELETE FROM opportunity_registration_claims WHERE opportunity_id = :id", id=opportunity_id)
+        row = _set(con, opportunity_id, _claims(con, opportunity_id))
+        _event(con, opportunity_id, actor, "registration_reconciled", {"reason_code": reason_code})
     return row
 
 
