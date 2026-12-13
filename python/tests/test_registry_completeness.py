@@ -119,9 +119,37 @@ def test_route_intent_create_group():
     registry = DomainRegistry()
     tools = registry.route_intent("Create a new lending group")
     tool_names = [t.name for t in tools]
-    assert "create_group" in tool_names, (
-        f"Expected create_group for a create-group intent, got {tool_names}"
+    assert "create_pending_group" in tool_names, (
+        f"Expected create_pending_group for a create-group intent, got {tool_names}"
     )
+
+
+def test_route_intent_create_group_exposes_both_contracts():
+    # 'clients' and 'groups' both define a create_group domain function with
+    # opposite semantics (active with members vs pending with external_id).
+    # A query touching both domains must surface both contracts under
+    # distinct router identities, never a name collision.
+    registry = DomainRegistry()
+    tools = registry.route_intent("Create a group for these clients")
+    tool_names = [t.name for t in tools]
+    assert {"create_active_group", "create_pending_group"} <= set(tool_names), (
+        f"Expected both group-creation contracts, got {tool_names}"
+    )
+
+
+def test_router_tool_names_are_unique_across_domains():
+    # route_intent()/get_all_tools() de-duplicate by tool name, so two
+    # registered tools sharing a name would silently drop one of them.
+    registry = DomainRegistry()
+    owner = {}
+    for domain, domain_tools in registry.domain_map.items():
+        for tool in domain_tools:
+            assert tool.name not in owner, (
+                f"Tool name '{tool.name}' is registered in both "
+                f"'{owner[tool.name]}' and '{domain}'; router identities "
+                f"must be unique."
+            )
+            owner[tool.name] = domain
 
 
 # ── Aggregated tool list must carry the same coverage ────────────────

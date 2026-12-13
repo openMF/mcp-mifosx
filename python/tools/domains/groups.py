@@ -30,9 +30,13 @@ def get_group(group_id: int):
     logger.info(f"[Tool] Fetching details for Group #{group_id}...")
     return fineract_client.execute_get(f"groups/{group_id}?associations=all")
 
-@tool
+@tool("create_pending_group")
 def create_group(name: str, office_id: int, external_id: str = None):
-    """Answers: 'Create a new lending group named "Alpha Group" in office 1'"""
+    """Answers: 'Create a new lending group named "Alpha Group" in office 1'
+
+    Creates the group pending, optionally tagged with an external_id; it must
+    be activated separately (activate_group). For a group that starts active
+    with members right away, use create_active_group instead."""
     logger.info(f"[Tool] Creating Group '{name}'...")
     payload = {
         "name": name,
