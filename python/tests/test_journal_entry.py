@@ -212,3 +212,51 @@ def test_rest_endpoint_rejects_invalid_items(bad_credits: list) -> None:
         response = TestClient(api_server.app).post("/api/accounting/journal-entries", json=body)
     assert response.status_code == 422
     post.assert_not_called()
+
+
+def test_domain_tool_rejects_unbalanced_entry() -> None:
+    debits = [{"glAccountId": 2, "amount": 90}]
+    with patch.object(fineract_client, "execute_post") as post:
+        result = accounting.create_journal_entry.func(1, "10 March 2026", CREDITS, debits, "USD")
+    post.assert_not_called()
+    assert result["error"] == "Total debits (90) must equal total credits (100)."
+
+
+def test_domain_tool_rejects_third_decimal_difference() -> None:
+    debits = [{"glAccountId": 2, "amount": 100.001}]
+    with patch.object(fineract_client, "execute_post") as post:
+        result = accounting.create_journal_entry.func(1, "10 March 2026", CREDITS, debits, "KWD")
+    post.assert_not_called()
+    assert result["error"] == "Total debits (100.001) must equal total credits (100)."
+
+
+def test_domain_tool_rejects_difference_beyond_default_decimal_precision() -> None:
+    credits = [{"glAccountId": 1, "amount": 10**28}]
+    debits = [{"glAccountId": 2, "amount": 10**28}, {"glAccountId": 3, "amount": 1}]
+    with patch.object(fineract_client, "execute_post") as post:
+        result = accounting.create_journal_entry.func(1, "10 March 2026", credits, debits, "USD")
+    post.assert_not_called()
+    assert "must equal total credits" in result["error"]
+
+
+def test_domain_tool_posts_multi_line_entry_that_balances() -> None:
+    credits = [{"glAccountId": 1, "amount": 60}, {"glAccountId": 3, "amount": 40}]
+    with patch.object(fineract_client, "execute_post") as post:
+        accounting.create_journal_entry.func(1, "10 March 2026", credits, DEBITS, "USD")
+    post.assert_called_once()
+
+
+def test_domain_tool_posts_float_amounts_that_balance() -> None:
+    credits = [{"glAccountId": 1, "amount": 0.3}]
+    debits = [{"glAccountId": 2, "amount": 0.1}, {"glAccountId": 3, "amount": 0.2}]
+    with patch.object(fineract_client, "execute_post") as post:
+        accounting.create_journal_entry.func(1, "10 March 2026", credits, debits, "USD")
+    post.assert_called_once()
+
+
+def test_mcp_tool_rejects_unbalanced_entry() -> None:
+    debits = [{"glAccountId": 2, "amount": 90}]
+    with patch.object(fineract_client, "execute_post") as post:
+        result = _call(officeId=1, date="10 March 2026", credits=CREDITS, debits=debits, currencyCode="USD")
+    post.assert_not_called()
+    assert "must equal total credits" in result["error"]

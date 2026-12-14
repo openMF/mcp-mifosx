@@ -1067,7 +1067,8 @@ def list_journal_entries(
 def record_journal_entry(officeId: StrictInt, date: str, credits: list, debits: list, currencyCode: str,
                          comment: str = "") -> dict:
     """Record a manual journal entry. Date format: 'dd MMMM yyyy' e.g. '10 March 2026'
-    currencyCode is the entry's currency (e.g. "USD"); Fineract requires it."""
+    currencyCode is the entry's currency (e.g. "USD"); Fineract requires it.
+    Total debits must equal total credits."""
     return create_journal_entry.func(officeId, date, credits, debits, currencyCode, comment)
 
 
