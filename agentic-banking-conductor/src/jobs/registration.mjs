@@ -48,6 +48,22 @@ async function keep(los, opportunityId, claimId, reasonCode) {
   }
 }
 
+// Marks registration's claim pending, just before a run writes a loan
+// application to Fineract (or finds an earlier run's, not recorded yet): the
+// LOS then holds the opportunity with no time limit, until a registration is
+// recorded or an officer reconciles it, so a run that dies from here never
+// leaves the loan application unprotected. Not best effort: refused (the claim
+// has ended) or unanswered, it throws, and the run writes no loan application.
+async function pend(los, opportunityId, claimId) {
+  try {
+    await los.post(`/opportunities/${opportunityId}/registration/claim/${claimId}/pending`);
+  } catch (e) {
+    const detail = e && e.body && e.body.detail;
+    if (e && e.statusCode === 409 && typeof detail === "string") throw new Error(`the LOS refused the loan application: ${detail}`);
+    throw e;
+  }
+}
+
 // An officer asks for a qualified opportunity to be registered in Fineract:
 // { "opportunity_id": "<id in the LOS>" }. Three tasks, as the OpenFn jobs:
 // this one claims the opportunity in the LOS, then reads it, its documents and
@@ -155,11 +171,13 @@ async function checkUnderClaim(los, id, claimed, done) {
 // client's, a mobile number another client has) goes to a person
 // (needs_review), and nothing is created or changed in Fineract.
 // Never approves: agent-registration may not (fineract-rbac.json). A run that
-// stops here releases the LOS's claim first. One that fails releases it only
-// while no loan application can exist for the opportunity: once one may (it
-// was found, or its request was sent), it keeps the claim, which holds the
-// opportunity until it expires, so it cannot be discarded with the loan pending
-// in Fineract. A rerun meanwhile may claim it, reuse the loan and record it.
+// stops here releases the LOS's claim first. Before a loan application can
+// exist for the opportunity (it is found, or its request is about to be sent),
+// the run marks its claim pending, which holds the opportunity until a
+// registration is recorded or an officer reconciles it. One that fails releases
+// the claim only while no loan application can exist; once one may, it keeps
+// the claim, so it cannot be discarded with the loan pending in Fineract. A
+// rerun may claim it, reuse the loan and record it.
 async function registerInFineract(state, ctx) {
   if (state.result) return state;
   const { opportunity, claimId } = state;
@@ -204,6 +222,14 @@ async function writeToFineract(state, { los, fineract }, progress) {
   };
   const stop = (decision, reasons) => ({ result: { decision, opportunityId: opportunity.id,
     externalId: opportunity.external_id, stage: opportunity.stage, reasons } });
+  // Once a loan application may exist, the claim is pending (pend above):
+  // marked once, before loanMayExist, so a refusal leaves it false and the
+  // claim is released
+  const loanMayExist = async () => {
+    if (progress.loanMayExist) return;
+    await pend(los, opportunity.id, state.claimId);
+    progress.loanMayExist = true;
+  };
   // Fineract allows one client per mobile number: a new client with one that
   // another client has is refused (HTTP 403, error.msg.client.duplicate.mobileNo)
   const phoneInUse = (e) => {
@@ -282,8 +308,9 @@ async function writeToFineract(state, { los, fineract }, progress) {
       return stop("needs_review", [{ code: "loan_conflict",
         detail: `loan ${loan.accountNo} with this external ID is ${String(loanStatus.value).toLowerCase()}, principal ${loan.principal}, ${loan.numberOfRepayments} repayments, client ${loan.clientId}` }]);
     }
-    // An earlier run's loan, not recorded yet: from here a failure keeps the claim
-    progress.loanMayExist = true;
+    // An earlier run's loan, not recorded yet: from here the claim is pending,
+    // and a failure keeps it
+    await loanMayExist();
   }
 
   // Everything checked: the client, activated or created
@@ -344,7 +371,7 @@ async function writeToFineract(state, { los, fineract }, progress) {
 
   // The loan application: the one checked above, or a new one
   let loanId;
-  progress.loanMayExist = true;
+  await loanMayExist();
   if (loan) {
     loanId = loan.id;
   } else {

@@ -1623,8 +1623,8 @@ workflows:
           // (webhook_reply: after_completion).
           // Uses the "los-registration" credential (raw JSON): { baseUrl, access_token },
           // the LOS's registration token: it may read an opportunity, its documents
-          // and events, claim it (and keep or release the claim) and register it;
-          // nothing else.
+          // and events, claim it (and keep, release or mark pending the claim) and
+          // register it; nothing else.
           fn(async state => {
             const id = (state.data || {}).opportunity_id;
             const done = (decision, extra = {}) => ({ result: { decision, opportunityId: id, reasons: [], ...extra } });
@@ -1721,6 +1721,24 @@ workflows:
               ].join('\n');
               // The image the identity check found valid, for the client's documents
               const image = (await get(`/opportunities/${id}/documents/${document.id}/content`, { parseAs: 'base64' })(state)).data;
+              // Everything checked: the claim is marked pending, so the LOS holds the
+              // opportunity with no time limit, until a registration is recorded or an
+              // officer reconciles it. The next job may write a loan application, and
+              // it cannot reach the LOS, so the claim is marked here. Refused (the claim
+              // has ended) or unanswered, the run releases the claim and fails, and
+              // nothing is written to Fineract.
+              try {
+                await post(`/opportunities/${id}/registration/claim/${claimId}/pending`, {})(state);
+              } catch (e) {
+                let body = e.body;
+                if (typeof body === 'string') {
+                  try { body = JSON.parse(body); } catch (_) { body = null; }
+                }
+                if (e.statusCode === 409 && body && typeof body.detail === 'string') {
+                  throw new Error(`the LOS refused the loan application: ${body.detail}`);
+                }
+                throw e;
+              }
               return { opportunity, note, document: { id: document.id, contentType: document.content_type, curp: read.curpClave,
                 checkedOn: day(document.checked_at), image }, claimId };
             } catch (e) {
@@ -1753,10 +1771,10 @@ workflows:
           // result, and an error is kept in `failed`, for that job to fail the run with
           // it. That job releases the claim after an error only while no loan
           // application can exist for the opportunity (`loanMayExist`): once one may (it
-          // was found, or its request was sent), it keeps the claim, which holds the
-          // opportunity until it expires, so it cannot be discarded with the loan
-          // pending in Fineract. A rerun meanwhile may claim it, reuse the loan and
-          // record it.
+          // was found, or its request was sent), it keeps the claim, which the job
+          // before marked pending, so it holds the opportunity until a registration is
+          // recorded or an officer reconciles it, and it cannot be discarded with the
+          // loan pending in Fineract. A rerun may claim it, reuse the loan and record it.
           // Uses the "fineract-registration" credential (raw JSON):
           //   { baseUrl, username, password, tenantId, productId, officeId, tls }
           fn(async state => {
@@ -1986,7 +2004,8 @@ workflows:
           // sends it to a person. The same ids again change nothing, so a rerun after
           // a lost reply is safe. A recording that fails keeps the claim: the loan is
           // in Fineract, so the opportunity must not move until a rerun records it, or
-          // the claim expires; a rerun may claim it meanwhile. When the second job
+          // an officer reconciles it (the claim is pending); a rerun may claim it
+          // meanwhile. When the second job
           // stopped, or failed before any loan could exist, this one releases the
           // claim for it (the first job releases its own); when it failed once a loan
           // may exist, this one keeps it.

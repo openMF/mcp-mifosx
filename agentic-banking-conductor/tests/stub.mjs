@@ -25,8 +25,9 @@ export async function stub(handler) {
       body = undefined;
     }
     const url = new URL(req.url, "http://stub");
+    // `at`: when it came, to order requests to two stubs
     const request = { method: req.method, path: url.pathname, query: Object.fromEntries(url.searchParams),
-      headers: req.headers, body, raw };
+      headers: req.headers, body, raw, at: process.hrtime.bigint() };
     requests.push(request);
     const [status, answer] = await handler(request);
     if (Buffer.isBuffer(answer)) {
