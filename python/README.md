@@ -173,11 +173,12 @@ All tools are registered in `mcp_server.py` with `@mcp.tool()` and are discovera
 | `upload_client_document`   | Gate-then-upload a photo as a client document. An unreadable (RETAKE) capture is refused with its reasons unless `force=True`; REVIEW verdicts upload but stay flagged in the `capture_gate` audit object |
 | `verify_client_details`    | Verify document details against the client's records: the vision model in the AI client extracts fields (fullName / nationalId / mobileNo) from the photo; this tool fetches the client profile + identity-document identifiers from Fineract and compares each field deterministically — per-field `MATCH` / `REVIEW` / `MISMATCH` / `NO_SOURCE_DATA` (names token-order-free and punctuation-folded; IDs exact; phones tolerate country codes), overall `VERIFIED` / `NEEDS_REVIEW` / `FAILED`. No LLM in the comparison |
 
-### 👥 Groups & Centers (6 tools)
+### 👥 Groups & Centers (7 tools)
 
 | Tool                     | Description                      |
 | ------------------------ | -------------------------------- |
 | `list_all_groups`        | List all lending groups          |
+| `get_group_accounts`     | Get accounts linked to a group   |
 | `activate_pending_group` | Activate a pending lending group |
 | `add_member_to_group`    | Add a client to a group          |
 | `list_all_centers`       | List all centers                 |
