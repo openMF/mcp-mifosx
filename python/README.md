@@ -144,7 +144,7 @@ This server is **framework-agnostic**. Any application that speaks the MCP proto
 
 All tools are registered in `mcp_server.py` with `@mcp.tool()` and are discoverable by any MCP client.
 
-### 👤 Clients (16 tools)
+### 👤 Clients (18 tools)
 
 | Tool                      | Description                                     |
 | ------------------------- | ----------------------------------------------- |
@@ -164,6 +164,8 @@ All tools are registered in `mcp_server.py` with `@mcp.tool()` and are discovera
 | `get_addresses`           | Show a client's registered addresses            |
 | `create_lending_group`    | Create a lending group                          |
 | `get_group`               | Show group details and members                  |
+| `update_existing_client` | Update an existing client's details |
+| `delete_client_profile`  | Delete a client profile |
 
 ### 📸 Document capture & verification (3 tools)
 
@@ -184,7 +186,7 @@ All tools are registered in `mcp_server.py` with `@mcp.tool()` and are discovera
 | `get_center`             | Show details for a center        |
 | `create_new_center`      | Create a new center              |
 
-### 💳 Loans (11 tools)
+### 💳 Loans (17 tools)
 
 | Tool                           | Description                              |
 | ------------------------------ | ---------------------------------------- |
@@ -199,6 +201,21 @@ All tools are registered in `mcp_server.py` with `@mcp.tool()` and are discovera
 | `make_repayment`               | Make a repayment on an active loan       |
 | `apply_loan_fee`               | Apply a fee/charge to a loan             |
 | `waive_loan_interest`          | Waive interest on a loan                 |
+| `get_loan_app_template` | Get a pre-filled loan application template |
+| `undo_approval`         | Undo a loan approval |
+| `undo_disbursal`        | Reverse a loan disbursal |
+| `reschedule_loan_app`   | Submit a loan rescheduling request |
+| `update_existing_loan`  | Update an existing loan application |
+| `delete_loan_app`       | Delete a loan application |
+
+### 🏦 Products (4 tools)
+
+| Tool                              | Description |
+| --------------------------------- | ----------- |
+| `list_available_loan_products`    | List available loan products |
+| `get_loan_product_details`        | Get detailed information about a loan product |
+| `list_available_savings_products` | List available savings products |
+| `get_savings_product_details`     | Get detailed information about a savings product |
 
 ### 💰 Savings (9 tools)
 
@@ -213,6 +230,15 @@ All tools are registered in `mcp_server.py` with `@mcp.tool()` and are discovera
 | `withdraw`                 | Withdraw money from a savings account      |
 | `apply_savings_fee`        | Apply a charge to a savings account        |
 | `calc_post_interest`       | Post accrued interest to a savings account |
+
+### 🧾 Charges (4 tools)
+
+| Tool                     | Description |
+| ------------------------ | ----------- |
+| `list_all_charges`       | List all available charge definitions |
+| `get_charge`             | Get details of a specific charge |
+| `create_new_charge`      | Create a new charge definition |
+| `update_existing_charge` | Update an existing charge definition |
 
 ### 🏢 Staff & Offices (4 tools)
 
@@ -230,6 +256,24 @@ All tools are registered in `mcp_server.py` with `@mcp.tool()` and are discovera
 | `list_accounts`        | List GL accounts (Chart of Accounts)              |
 | `list_journal_entries` | List journal entries by account or transaction ID |
 | `record_journal_entry` | Record a manual debit/credit journal entry        |
+
+### 📈 Reports (5 tools)
+
+| Tool                       | Description |
+| -------------------------- | ----------- |
+| `list_all_reports`         | List available Fineract report definitions |
+| `get_report_definition`    | Get the definition of a specific report |
+| `run_fineract_report`      | Run a Fineract report and return its results |
+| `create_report_definition` | Create a new report definition |
+| `update_report_definition` | Update an existing report definition |
+
+### 📋 Code Tables (3 tools)
+
+| Tool                  | Description |
+| --------------------- | ----------- |
+| `list_system_codes`   | List all system codes (dropdown categories like Gender, Client Type, ID Type) (no parameters) |
+| `get_code_values`     | Get dropdown values for a specific code (`codeId`) |
+| `list_all_datatables` | List all registered data tables (custom fields, additional data extensions) (no parameters) |
 
 ---
 
