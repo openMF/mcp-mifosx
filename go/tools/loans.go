@@ -27,13 +27,6 @@ func GetLoanToolDefs() []BaseToolDef {
 			Method: "GET", EndpointURL: "loans/%v/transactions", Params: []ToolParam{{Name: "loanId", Type: "number", Required: true, IsPathVar: true}},
 		},
 		{
-			Name: "get_overdue_loans", Description: "Get overdue loans for client",
-			Method: "GET", EndpointURL: "loans", Params: []ToolParam{
-				{Name: "clientId", Type: "number", Required: true, IsQueryVar: true},
-				{Name: "sqlSearch", Type: "string", Required: false, IsQueryVar: true},
-			},
-		},
-		{
 			Name: "create_loan", Description: "Create new loan application",
 			Method: "POST", EndpointURL: "loans", Params: []ToolParam{
 				{Name: "clientId", Type: "number", Required: true, IsBodyVar: true},
