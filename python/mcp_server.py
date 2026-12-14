@@ -47,6 +47,7 @@ from tools.domains.clients import (
     update_client,
     update_client_mobile,
 )
+from tools.domains.codetables import get_code as get_code_domain
 from tools.domains.codetables import get_code_values as get_code_values_domain
 from tools.domains.codetables import list_codes as list_codes_domain
 from tools.domains.codetables import list_datatables as list_datatables_domain
@@ -1183,8 +1184,19 @@ def list_system_codes() -> dict:
 @mcp.tool()
 @safe_tool("get_code_values", list_key="codeValues")
 def get_code_values(codeId: int) -> dict:
-    """Get the dropdown values for a specific code. Use list_system_codes() first to find the code ID."""
-    return get_code_values_domain.func(codeId)
+    """Get the dropdown values for a specific code. Use list_system_codes() first to find the code ID.
+
+    Fineract answers an unknown code with an empty list, the same as a real code
+    with no values. So when the list is empty, the code is looked up: only a 404
+    for it is reported as "not found". A lookup that is denied (reading a code and
+    reading its values are separate permissions) or fails for any other reason
+    leaves the empty list as it was. Non-empty lists need no lookup."""
+    values = get_code_values_domain.func(codeId)
+    if isinstance(values, list) and not values:
+        check = get_code_domain.func(codeId)
+        if isinstance(check, dict) and check.get("status_code") == 404:
+            return {"error": f"Code ID {codeId} not found. Call list_system_codes() to see valid codeIds."}
+    return values
 
 @mcp.tool()
 @safe_tool("list_all_datatables", list_key="datatables")
