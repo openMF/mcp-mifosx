@@ -4,6 +4,7 @@
 # file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
 import logging
+import math
 from typing import Optional
 
 from langchain_core.tools import tool
@@ -450,16 +451,21 @@ def update_loan(
     logger.info(f"[Tool] Updating Loan #{loan_id}...")
 
     # Validate input types
-    if not isinstance(loan_id, int) or loan_id <=0:
+    if isinstance(loan_id, bool) or not isinstance(loan_id, int) or loan_id <=0:
         return {"error": f"Invalid loan_id: {loan_id}. Must be a positive integer."}
     if principal is not None:
-        if not isinstance(principal, (int, float)) or principal <= 0:
+        if (
+            isinstance(principal, bool) 
+            or not isinstance(principal, (int, float)) 
+            or (isinstance(principal, float) and not math.isfinite(principal)) 
+            or principal <= 0
+        ):
             return {"error": f"Invalid principal: {principal}. Must be a positive number."}
     if months is not None:
-        if not isinstance(months, int) or months <= 0:
+        if (isinstance(months, bool) or not isinstance(months, int) or months <= 0):
             return {"error": f"Invalid months: {months}. Must be a positive integer."}
     if product_id is not None:
-        if not isinstance(product_id, int) or product_id <= 0:
+        if (isinstance(product_id, bool) or not isinstance(product_id, int) or product_id <= 0):
             return {"error": f"Invalid product_id: {product_id}. Must be a positive integer."}
 
     current = fineract_client.execute_get(f"loans/{loan_id}")
@@ -503,7 +509,7 @@ def update_loan(
 def delete_loan(loan_id: int):
     """Answers: 'Delete loan application #123' or 'Cancel this draft loan'"""
     # Validate loan_id
-    if not isinstance(loan_id, int) or loan_id <= 0:
+    if isinstance(loan_id, bool) or not isinstance(loan_id, int) or loan_id <= 0:
         return {"error": f"Invalid loan_id: {loan_id}. Must be a positive integer."}
 
     # Check loan exists and get status

@@ -35,3 +35,14 @@ def test_does_not_delete_a_client_that_is_not_pending(status: str) -> None:
         result = delete_client.func(5)
     delete.assert_not_called()
     assert "Only pending clients can be deleted" in result["error"]
+
+@pytest.mark.parametrize("client_id", [True, False])
+def test_rejects_boolean_client_id(client_id: bool) -> None:
+    with patch.object(fineract_client, "execute_get") as get, patch.object(
+        fineract_client, "execute_delete"
+    ) as delete:
+        result = delete_client.func(client_id)
+
+    assert "error" in result
+    get.assert_not_called()
+    delete.assert_not_called()
