@@ -131,7 +131,7 @@ func (r *Registry) RegisterNativeDocumentTools() {
 					return mcp.NewToolResultError("Arguments must be a JSON object"), nil
 				}
 
-				entityId := fmt.Sprintf("%v", args[pName])
+				entityId := formatParam(args[pName])
 				name, _ := args["name"].(string)
 				desc, _ := args["description"].(string)
 
@@ -171,8 +171,8 @@ func (r *Registry) RegisterNativeDocumentTools() {
 					return mcp.NewToolResultError("Arguments must be a JSON object"), nil
 				}
 
-				entityId := fmt.Sprintf("%v", args[pName])
-				docId := fmt.Sprintf("%v", args["documentId"])
+				entityId := formatParam(args[pName])
+				docId := formatParam(args["documentId"])
 				name, _ := args["name"].(string)
 				desc, _ := args["description"].(string)
 

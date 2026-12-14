@@ -7,6 +7,7 @@ package tools
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -51,6 +52,15 @@ type Registry struct {
 	// Fineract is for configured stdio/local tools; nil in the HTTP catalog.
 	Fineract *adapter.FineractClient
 	ToolDefs map[string]BaseToolDef
+}
+
+// formatParam renders a tool argument as text. JSON numbers arrive as float64,
+// which %v writes in exponent form from 1e+06 up.
+func formatParam(value any) string {
+	if number, ok := value.(float64); ok {
+		return strconv.FormatFloat(number, 'f', -1, 64)
+	}
+	return fmt.Sprintf("%v", value)
 }
 
 func (r *Registry) registerTools(defs []BaseToolDef) {
@@ -123,10 +133,10 @@ func (r *Registry) registerTools(defs []BaseToolDef) {
 				}
 
 				if p.IsPathVar {
-					endpoint = strings.Replace(endpoint, "%v", fmt.Sprintf("%v", val), 1)
+					endpoint = strings.Replace(endpoint, "%v", formatParam(val), 1)
 				}
 				if p.IsQueryVar {
-					queryParams[p.Name] = fmt.Sprintf("%v", val)
+					queryParams[p.Name] = formatParam(val)
 				}
 				if p.IsBodyVar {
 					body[p.Name] = val
@@ -158,19 +168,19 @@ func (r *Registry) registerTools(defs []BaseToolDef) {
 
 			msgPrefix := fmt.Sprintf("SUCCESS: Executed %s.", d.Name)
 			if lId, ok := body["loanId"]; ok {
-				msgPrefix += fmt.Sprintf(" Loan ID: %v.", lId)
+				msgPrefix += fmt.Sprintf(" Loan ID: %s.", formatParam(lId))
 			} else if lId, ok := args["loanId"]; ok {
-				msgPrefix += fmt.Sprintf(" Loan ID: %v.", lId)
+				msgPrefix += fmt.Sprintf(" Loan ID: %s.", formatParam(lId))
 			}
 			if cId, ok := body["clientId"]; ok {
-				msgPrefix += fmt.Sprintf(" Client ID: %v.", cId)
+				msgPrefix += fmt.Sprintf(" Client ID: %s.", formatParam(cId))
 			} else if cId, ok := args["clientId"]; ok {
-				msgPrefix += fmt.Sprintf(" Client ID: %v.", cId)
+				msgPrefix += fmt.Sprintf(" Client ID: %s.", formatParam(cId))
 			}
 			if sId, ok := body["savingsId"]; ok {
-				msgPrefix += fmt.Sprintf(" Savings ID: %v.", sId)
+				msgPrefix += fmt.Sprintf(" Savings ID: %s.", formatParam(sId))
 			} else if sId, ok := args["savingsId"]; ok {
-				msgPrefix += fmt.Sprintf(" Savings ID: %v.", sId)
+				msgPrefix += fmt.Sprintf(" Savings ID: %s.", formatParam(sId))
 			}
 
 			return mcp.NewToolResultText(fmt.Sprintf("%s Result: %s", msgPrefix, string(respData))), nil

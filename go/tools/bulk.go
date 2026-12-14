@@ -88,13 +88,13 @@ func (r *Registry) RegisterBulkTools() {
 						}
 
 						if idVal != nil {
-							endpoint = strings.Replace(endpoint, "%v", fmt.Sprintf("%v", idVal), 1)
+							endpoint = strings.Replace(endpoint, "%v", formatParam(idVal), 1)
 						}
 					}
 
 					if def.Method == "GET" {
 						for k, v := range p {
-							queryParams[k] = fmt.Sprintf("%v", v)
+							queryParams[k] = formatParam(v)
 						}
 					} else {
 						for k, v := range p {
@@ -153,12 +153,12 @@ func (r *Registry) GetNativeBulkToolDefs() []BaseToolDef {
 					wg.Add(1)
 					go func(idx int, id interface{}) {
 						defer wg.Done()
-						endpoint := fmt.Sprintf("clients/%v", id)
+						endpoint := fmt.Sprintf("clients/%s", formatParam(id))
 						respData, err := r.Fineract.DoRequest("GET", endpoint, nil, nil)
 						
 						mu.Lock()
 						if err != nil {
-							results[idx] = fmt.Sprintf(`{"id": %v, "error": "%v"}`, id, err)
+							results[idx] = fmt.Sprintf(`{"id": %s, "error": "%v"}`, formatParam(id), err)
 						} else {
 							results[idx] = string(respData)
 						}
@@ -190,12 +190,12 @@ func (r *Registry) GetNativeBulkToolDefs() []BaseToolDef {
 					wg.Add(1)
 					go func(idx int, id interface{}) {
 						defer wg.Done()
-						endpoint := fmt.Sprintf("loans/%v", id)
+						endpoint := fmt.Sprintf("loans/%s", formatParam(id))
 						respData, err := r.Fineract.DoRequest("GET", endpoint, nil, nil)
 						
 						mu.Lock()
 						if err != nil {
-							results[idx] = fmt.Sprintf(`{"id": %v, "error": "%v"}`, id, err)
+							results[idx] = fmt.Sprintf(`{"id": %s, "error": "%v"}`, formatParam(id), err)
 						} else {
 							results[idx] = string(respData)
 						}
@@ -271,12 +271,12 @@ func (r *Registry) GetNativeBulkToolDefs() []BaseToolDef {
 					wg.Add(1)
 					go func(idx int, id interface{}) {
 						defer wg.Done()
-						endpoint := fmt.Sprintf("clients/%v/charges", id)
+						endpoint := fmt.Sprintf("clients/%s/charges", formatParam(id))
 						respData, err := r.Fineract.DoRequest("POST", endpoint, body, nil)
 						
 						mu.Lock()
 						if err != nil {
-							results[idx] = fmt.Sprintf(`{"clientId": %v, "error": "%v"}`, id, err)
+							results[idx] = fmt.Sprintf(`{"clientId": %s, "error": "%v"}`, formatParam(id), err)
 						} else {
 							results[idx] = string(respData)
 						}
@@ -335,7 +335,7 @@ func (r *Registry) GetNativeBulkToolDefs() []BaseToolDef {
 						amount, err := FormatAmount(amountRaw)
 						if err != nil {
 							mu.Lock()
-							results[idx] = fmt.Sprintf(`{"loanId": %v, "error": "Invalid amount: %v"}`, loanId, err)
+							results[idx] = fmt.Sprintf(`{"loanId": %s, "error": "Invalid amount: %v"}`, formatParam(loanId), err)
 							mu.Unlock()
 							return
 						}
@@ -347,12 +347,12 @@ func (r *Registry) GetNativeBulkToolDefs() []BaseToolDef {
 							"locale":          "en",
 						}
 						
-						endpoint := fmt.Sprintf("loans/%v/transactions?command=repayment", loanId)
+						endpoint := fmt.Sprintf("loans/%s/transactions?command=repayment", formatParam(loanId))
 						respData, err := r.Fineract.DoRequest("POST", endpoint, body, nil)
 						
 						mu.Lock()
 						if err != nil {
-							results[idx] = fmt.Sprintf(`{"loanId": %v, "error": "%v"}`, loanId, err)
+							results[idx] = fmt.Sprintf(`{"loanId": %s, "error": "%v"}`, formatParam(loanId), err)
 						} else {
 							results[idx] = string(respData)
 						}
