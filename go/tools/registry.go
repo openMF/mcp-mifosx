@@ -185,6 +185,7 @@ func (r *Registry) RegisterAllTools() {
 	r.RegisterGroupTools()
 	r.RegisterSavingsTools()
 	r.RegisterLoanTools()
+	r.RegisterNativeLoanTools()
 	r.RegisterStaffTools()
 	r.RegisterAccountingTools()
 	r.RegisterDocumentTools()
