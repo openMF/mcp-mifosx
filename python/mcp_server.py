@@ -206,13 +206,32 @@ def _fmt_date(d) -> str:
                 pass
     return d
 
+def _search_matches(result):
+    """Return the client list, or the adapter error sentinel unchanged.
+
+    A failed search is ``{"error": ..., "status_code": ...}`` and has no
+    ``pageItems``. Reading that as an empty page makes an outage look like
+    "no clients found".
+    """
+    if isinstance(result, dict) and "error" in result:
+        return result
+    if isinstance(result, list):
+        return result
+    return result.get("pageItems", [])
+
+
 def _resolve_client_id(name: str):
-    """Search for a client by name and return their numeric ID, or None."""
-    result = search_clients_by_name.func(name)
-    clients = result if isinstance(result, list) else result.get("pageItems", [])
-    if not clients:
+    """Search for a client by name.
+
+    Returns the numeric id, ``None`` when the search succeeds with no
+    matches, or the adapter error sentinel when the search itself failed.
+    """
+    result = _search_matches(search_clients_by_name.func(name))
+    if isinstance(result, dict) and "error" in result:
+        return result
+    if not result:
         return None
-    return clients[0].get("entityId") or clients[0].get("id")
+    return result[0].get("entityId") or result[0].get("id")
 
 def safe_tool(tool_name: str, list_key: str = "items") -> Callable:
     """Normalise a tool's result into valid MCP output.
@@ -284,8 +303,10 @@ def safe_tool(tool_name: str, list_key: str = "items") -> Callable:
 @safe_tool("search_clients")
 def search_clients(nameQuery: str) -> dict:
     """Find the client ID for a given name. Returns clientId — use this for all subsequent tool calls."""
-    result = search_clients_by_name.func(nameQuery)
-    clients = result if isinstance(result, list) else result.get("pageItems", [])
+    result = _search_matches(search_clients_by_name.func(nameQuery))
+    if isinstance(result, dict) and "error" in result:
+        return result
+    clients = result
     return {
         "clients": [
             {
@@ -328,9 +349,12 @@ def get_client_accts(clientId: int = None, clientIds: list = None, id: int = Non
     if not clientId and not id and not clientIds:
         search_name = nameQuery or name
         if search_name:
-            actual_id = _resolve_client_id(search_name)
-            if not actual_id:
+            resolved = _resolve_client_id(search_name)
+            if isinstance(resolved, dict) and "error" in resolved:
+                return resolved
+            if not resolved:
                 return {"error": f"No client found for name '{search_name}'. Please verify the name and try again."}
+            actual_id = resolved
         else:
             return {"error": "No client ID or name provided. Pass clientId (int) or nameQuery (str)."}
     else:
