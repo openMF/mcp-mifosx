@@ -23,13 +23,20 @@ func callAgainstStub(t *testing.T, tool string, args map[string]any) (uris, bodi
 	t.Helper()
 	var mu sync.Mutex
 	bank := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("could not read Fineract request: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
 		mu.Lock()
 		uris = append(uris, r.URL.RequestURI())
 		bodies = append(bodies, string(body))
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{}`))
+		if _, err := w.Write([]byte(`{}`)); err != nil {
+			t.Errorf("could not write Fineract response: %v", err)
+		}
 	}))
 	defer bank.Close()
 
@@ -38,7 +45,11 @@ func callAgainstStub(t *testing.T, tool string, args map[string]any) (uris, bodi
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer local.Close()
+	defer func() {
+		if err := local.Close(); err != nil {
+			t.Errorf("could not close MCP client: %v", err)
+		}
+	}()
 
 	var init mcp.InitializeRequest
 	init.Params.ProtocolVersion = mcp.LATEST_PROTOCOL_VERSION
