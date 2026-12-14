@@ -60,7 +60,13 @@ def create_charge(name: str, amount: float, currency_code: str = "USD",
 @tool
 def update_charge(charge_id: int, name: str = None, amount: float = None,
                   is_active: bool = None):
-    """Answers: 'Update charge 5 to $75' or 'Deactivate charge ID 3'"""
+    """Answers: 'Update charge 5 to $75' or 'Deactivate charge ID 3'
+
+    Only the fields given are sent; at least one of name, amount or is_active is
+    required. Without one, nothing is sent and an error is returned: Fineract
+    accepts a PUT carrying only the locale and answers with the charge's
+    resourceId, which reads as a successful update although nothing changed.
+    """
     logger.info(f"[Tool] Updating charge #{charge_id}...")
     payload = {"locale": "en"}
     if name is not None:
@@ -69,4 +75,6 @@ def update_charge(charge_id: int, name: str = None, amount: float = None,
         payload["amount"] = amount
     if is_active is not None:
         payload["active"] = is_active
+    if len(payload) == 1:
+        return {"error": "Provide at least one field to update: name, amount, or is_active."}
     return fineract_client.execute_put(f"charges/{charge_id}", payload)
