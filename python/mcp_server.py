@@ -207,8 +207,14 @@ def _fmt_date(d) -> str:
     return d
 
 def _resolve_client_id(name: str):
-    """Search for a client by name and return their numeric ID, or None."""
+    """Return the first matching client ID, or None after a successful empty search.
+
+    Raise ToolError with the backend error if the search fails, so callers cannot
+    mistake a failed lookup for evidence that the client does not exist.
+    """
     result = search_clients_by_name.func(name)
+    if isinstance(result, dict) and "error" in result:
+        raise ToolError(str(result["error"]))
     clients = result if isinstance(result, list) else result.get("pageItems", [])
     if not clients:
         return None
@@ -283,8 +289,14 @@ def safe_tool(tool_name: str, list_key: str = "items") -> Callable:
 @mcp.tool()
 @safe_tool("search_clients")
 def search_clients(nameQuery: str) -> dict:
-    """Find the client ID for a given name. Returns clientId — use this for all subsequent tool calls."""
+    """Find clients by name, returning a clients list with clientId for subsequent calls.
+
+    A successful empty search returns an empty clients list. Backend failures
+    propagate through safe_tool as MCP errors rather than empty search results.
+    """
     result = search_clients_by_name.func(nameQuery)
+    if isinstance(result, dict) and "error" in result:
+        return result
     clients = result if isinstance(result, list) else result.get("pageItems", [])
     return {
         "clients": [
