@@ -178,6 +178,9 @@ class Opportunity(BaseModel):
         False, description="A registration may have written a loan application to Fineract without recording it: the "
                            "stage and the fields it compares cannot change until a registration is recorded or an officer "
                            "reconciles it, whatever registration_claimed_until says")
+    registration_runs: int = Field(
+        0, description="How many registration runs have claimed it: an officer's reconcile sends the count as read before "
+                       "checking Fineract")
     created_at: datetime
     updated_at: datetime
 
@@ -528,13 +531,14 @@ def pend_registration(who: Annotated[auth.Who, auth.change("claim")], opportunit
 
 @app.post("/opportunities/{opportunity_id}/registration/reconcile", response_model=Opportunity)
 def reconcile_registration(who: Annotated[auth.Who, auth.change("reconcile")], opportunity_id: UUID, con: Con,
-                           reason_code: ReasonCode):
+                           reason_code: ReasonCode, registration_runs: Annotated[int, Query(ge=0)]):
     """For officers, once Fineract is checked: ends the hold of a registration whose loan application may be in
     Fineract (`registration_pending`), when there is none for this opportunity or it was withdrawn there
     (`reason_code`, e.g. no_loan_in_fineract, loan_withdrawn). If the loan application is there and right, ask for
-    the registration again instead: it records it. Refused (409) while a registration run still writes. With nothing
-    pending, nothing changes."""
-    return store.reconcile_registration(con, opportunity_id, reason_code, who.actor)
+    the registration again instead: it records it. `registration_runs`: the opportunity's, as read before checking
+    Fineract; refused (409) if a registration run claimed it since, as it may have written a loan application the check
+    did not see. Refused (409) while a registration run still writes. With nothing pending, nothing changes."""
+    return store.reconcile_registration(con, opportunity_id, reason_code, registration_runs, who.actor)
 
 
 # The image is the request body; /docs offers a file picker for it.

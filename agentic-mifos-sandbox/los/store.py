@@ -136,6 +136,10 @@ SCHEMA = (
     # Whether any of the opportunity's claims is pending, kept with it so every answer shows it and
     # officers can search for it (its stage is still qualified).
     "ALTER TABLE opportunities ADD COLUMN IF NOT EXISTS registration_pending boolean NOT NULL DEFAULT false",
+    # How many registration runs have claimed the opportunity. An officer's reconcile carries the
+    # count as it was read before Fineract was checked, and is refused if a run claimed it since:
+    # that run may have written a loan application the check did not see.
+    "ALTER TABLE opportunities ADD COLUMN IF NOT EXISTS registration_runs integer NOT NULL DEFAULT 0",
 )
 # A document without its image, for listings and replies.
 DOCUMENT_COLUMNS = ("id, opportunity_id, kind, content_type, size, sha256, uploaded_at, uploaded_by,"
@@ -434,7 +438,8 @@ def claim_registration(con, opportunity_id, seconds: int, actor: str) -> tuple[u
         until = clock + datetime.timedelta(seconds=seconds)
         con.run("INSERT INTO opportunity_registration_claims (id, opportunity_id, claimed_until) VALUES (:id, :opportunity_id, :until)",
                 id=claim_id, opportunity_id=opportunity_id, until=until)
-        row = _set(con, opportunity_id, {"registration_claimed_until": _latest_claim(con, opportunity_id)})
+        row = _set(con, opportunity_id, {"registration_claimed_until": _latest_claim(con, opportunity_id),
+                                         "registration_runs": row["registration_runs"] + 1})
         _event(con, opportunity_id, actor, "registration_claimed", {"until": until.isoformat()})
     return claim_id, row
 
@@ -495,11 +500,13 @@ def pend_registration(con, opportunity_id, claim_id: uuid.UUID, actor: str) -> d
     return row
 
 
-def reconcile_registration(con, opportunity_id, reason_code: str, actor: str) -> dict:
+def reconcile_registration(con, opportunity_id, reason_code: str, registration_runs: int, actor: str) -> dict:
     """Ends the hold of pending claims, once an officer has checked Fineract: there is no loan
     application for the opportunity, or it was withdrawn there (`reason_code`). Every claim of the
-    opportunity ends. Refused (409) while a registration run still writes, so the hold is never
-    taken from under it. With nothing pending, nothing changes."""
+    opportunity ends. `registration_runs` is the opportunity's count as the officer read it before
+    checking Fineract: refused (409) if a run claimed it since, as that run may have written a loan
+    application the check did not see. Refused (409) while a registration run still writes, so the
+    hold is never taken from under it. With nothing pending, nothing changes."""
     with _transaction(con):
         row = _locked(con, opportunity_id)
         clock = con.run("SELECT clock_timestamp()")[0][0]
@@ -510,6 +517,10 @@ def reconcile_registration(con, opportunity_id, reason_code: str, actor: str) ->
             raise rules.Conflict("a registration of this opportunity is under way, until "
                                  f"{running.astimezone(datetime.timezone.utc):%H:%M:%S} UTC or until it finishes: "
                                  "reconcile it once it ends")
+        if row["registration_runs"] != registration_runs:
+            raise rules.Conflict(f"a registration of this opportunity ran since it was read (registration_runs is "
+                                 f"{row['registration_runs']}, not {registration_runs}): check Fineract again, then reconcile "
+                                 f"with registration_runs={row['registration_runs']}")
         if not row["registration_pending"]:
             return row
         con.run("DELETE FROM opportunity_registration_claims WHERE opportunity_id = :id", id=opportunity_id)

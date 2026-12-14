@@ -1029,9 +1029,14 @@ def pend(client, opportunity, claim_id, headers):
     return client.post(f"/opportunities/{opportunity['id']}/registration/claim/{claim_id}/pending", headers=headers)
 
 
-def reconcile(client, opportunity, reason_code="no_loan_in_fineract", headers=None):
-    query = f"?reason_code={reason_code}" if reason_code else ""
-    return client.post(f"/opportunities/{opportunity['id']}/registration/reconcile{query}", headers=headers)
+def reconcile(client, opportunity, reason_code="no_loan_in_fineract", headers=None, runs="read"):
+    """An officer's reconcile; `runs` is the opportunity's registration_runs as read before checking Fineract:
+    read now by default, None to leave it out."""
+    if runs == "read":
+        runs = opportunity_of(client, opportunity)["registration_runs"]
+    query = {"reason_code": reason_code, "registration_runs": runs}
+    return client.post(f"/opportunities/{opportunity['id']}/registration/reconcile", headers=headers,
+                       params={k: v for k, v in query.items() if v is not None})
 
 
 def claims_of(opportunity):
@@ -1494,6 +1499,8 @@ def test_reconcile_needs_a_reason(client, registration):
     expire_claim(opportunity)
     assert reconcile(client, opportunity, reason_code=None).status_code == 422
     assert reconcile(client, opportunity, reason_code="Not A Code").status_code == 422
+    assert reconcile(client, opportunity, runs=None).status_code == 422
+    assert reconcile(client, opportunity, runs=-1).status_code == 422
     assert opportunity_of(client, opportunity)["registration_pending"] is True
 
 
@@ -1507,6 +1514,41 @@ def test_only_an_officer_reconciles(client, registration, intake, eligibility, i
         assert response.json()["detail"].endswith("may not reconcile a registration whose loan application may be in Fineract")
     assert pend(client, opportunity, claimed["claim_id"], None).status_code == 403
     assert opportunity_of(client, opportunity)["registration_pending"] is True
+
+
+def test_each_registration_run_is_counted(client, registration):
+    opportunity = qualified_opportunity(client)
+    assert opportunity_of(client, opportunity)["registration_runs"] == 0
+    first = claim(client, opportunity, registration).json()
+    assert first["opportunity"]["registration_runs"] == 1
+    # A run turned away (another runs) is not counted; one that comes once the other is released is
+    assert claim(client, opportunity, registration).status_code == 409
+    assert release(client, opportunity, first["claim_id"], registration).status_code == 200
+    assert claim(client, opportunity, registration).json()["opportunity"]["registration_runs"] == 2
+
+
+def test_a_reconcile_from_before_a_newer_run_is_refused_and_its_hold_survives(client, registration):
+    """A's claim is pending and expired; the officer reads the opportunity and checks Fineract. Meanwhile run B
+    claims it, marks pending, writes its loan application and fails to record it (kept). The officer's reconcile,
+    from before B, is refused: B's loan application may be in Fineract."""
+    opportunity, _ = pended(client, registration)
+    expire_claim(opportunity)
+    read = opportunity_of(client, opportunity)["registration_runs"]
+    b = claim(client, opportunity, registration).json()["claim_id"]
+    assert pend(client, opportunity, b, registration).status_code == 200
+    assert keep(client, opportunity, b, registration, reason_code="error").status_code == 200
+    held, trail = claims_of(opportunity), events(client, opportunity)
+    response = reconcile(client, opportunity, runs=read)
+    assert response.status_code == 409
+    assert response.json()["detail"] == (f"a registration of this opportunity ran since it was read (registration_runs is "
+                                          f"{read + 1}, not {read}): check Fineract again, then reconcile with "
+                                          f"registration_runs={read + 1}")
+    assert (claims_of(opportunity), events(client, opportunity)) == (held, trail)
+    assert opportunity_of(client, opportunity)["registration_pending"] is True
+    assert move(client, opportunity, "discarded", reason_code="not_interested").status_code == 409
+    # Read again, and Fineract checked again: the reconcile goes through
+    assert reconcile(client, opportunity, runs=read + 1).status_code == 200
+    assert opportunity_of(client, opportunity)["registration_pending"] is False
 
 
 def test_officers_find_the_pending_registrations(client, registration):
@@ -1523,13 +1565,15 @@ def test_officers_find_the_pending_registrations(client, registration):
 
 
 def test_pending_is_added_to_a_database_made_before_it(client, registration):
-    """An existing sandbox's claims and opportunities get `pending` when the LOS starts, as not pending."""
+    """An existing sandbox's claims and opportunities get `pending` when the LOS starts, as not pending, and its
+    opportunities `registration_runs`, as 0."""
     opportunity = qualified_opportunity(client)
     assert claim(client, opportunity, registration).status_code == 200
     con = store.connect()
     try:
         con.run("ALTER TABLE opportunity_registration_claims DROP COLUMN pending")
         con.run("ALTER TABLE opportunities DROP COLUMN registration_pending")
+        con.run("ALTER TABLE opportunities DROP COLUMN registration_runs")
         store.create_schema(con)
         pending = con.run("SELECT pending FROM opportunity_registration_claims WHERE opportunity_id = :id",
                           id=uuid.UUID(opportunity["id"]))
@@ -1537,6 +1581,7 @@ def test_pending_is_added_to_a_database_made_before_it(client, registration):
         con.close()
     assert pending == [[False]]
     assert opportunity_of(client, opportunity)["registration_pending"] is False
+    assert opportunity_of(client, opportunity)["registration_runs"] == 0
     assert claim(client, opportunity, registration).status_code == 409
 
 

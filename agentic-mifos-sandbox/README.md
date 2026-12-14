@@ -429,7 +429,7 @@ curl -s -X POST localhost:8090/opportunities/$ID/stage -H "$AUTH" -H 'Content-Ty
 
 `decision` is `registered`, `not_qualified`, `identity_not_checked`, `invalid`, `needs_review` or `in_progress` (another run is registering it: ask again once it answers; see `reasons`). In the web app, the client (search by the CURP) has the CURP image under Documents, and a loan application "Submitted and pending approval" with the note for Credit, where a person approves or rejects it.
 
-**A registration left pending.** A run that failed or died once its loan application may be in Fineract leaves the opportunity `qualified` with `registration_pending: true` (3.3): it cannot be discarded or edited, with no time limit. To find them, and to see whether Fineract has the loan application (the opportunity's external ID is the loan's):
+**A registration left pending.** A run that failed or died once its loan application may be in Fineract leaves the opportunity `qualified` with `registration_pending: true` (3.3): it cannot be discarded or edited, with no time limit. To find them, note each one's `registration_runs`, then see whether Fineract has the loan application (the opportunity's external ID is the loan's):
 
 ```bash
 curl -s "localhost:8090/opportunities?registration_pending=true" -H "$AUTH"
@@ -439,13 +439,15 @@ curl -s -u "mifos:$FINERACT_ADMIN_PASSWORD" -H 'Fineract-Platform-TenantId: defa
 ```
 
 - The loan application is there and right: ask for the registration again, as above. It reuses the client, the document, the loan and the note, records them, and ends the hold (once the run that died is past its claim, at most 15 minutes; until then it answers `in_progress`)
-- There is none (404), or it should not stay: withdraw or reject it in Fineract first if there is one, then reconcile, which ends the hold and lets the opportunity change again:
+- There is none (404), or it should not stay: withdraw or reject it in Fineract first if there is one, then reconcile, with the `registration_runs` you noted before checking Fineract. It ends the hold and lets the opportunity change again:
 
 ```bash
-curl -s -X POST "localhost:8090/opportunities/$ID/registration/reconcile?reason_code=no_loan_in_fineract" -H "$AUTH" -H 'X-Actor: maria'
+# RUNS: the opportunity's registration_runs, as read before checking Fineract
+curl -s -X POST "localhost:8090/opportunities/$ID/registration/reconcile?reason_code=no_loan_in_fineract&registration_runs=$RUNS" \
+  -H "$AUTH" -H 'X-Actor: maria'
 ```
 
-Reconciling is refused (409) while a registration run still writes; the audit trail records it as `registration_reconciled`, with the officer and the reason.
+Reconciling is refused (409) while a registration run still writes, and when a run claimed the opportunity since you read it (its count is higher): that run may have written a loan application your check did not see, so read it and check Fineract again. The audit trail records a reconcile as `registration_reconciled`, with the officer and the reason.
 
 ### 4.8 Asking an agent directly
 
