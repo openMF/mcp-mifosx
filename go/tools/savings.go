@@ -16,7 +16,7 @@ func GetSavingsToolDefs() []BaseToolDef {
 		},
 		{
 			Name: "get_savings_transactions", Description: "Get savings transactions",
-			Method: "GET", EndpointURL: "savingsaccounts/%v/transactions", Params: []ToolParam{{Name: "savingsId", Type: "number", Required: true, IsPathVar: true}},
+			Method: "GET", EndpointURL: "savingsaccounts/%v?associations=transactions", Params: []ToolParam{{Name: "savingsId", Type: "number", Required: true, IsPathVar: true}},
 		},
 		{
 			Name: "create_savings_account", Description: "Create new savings application",
