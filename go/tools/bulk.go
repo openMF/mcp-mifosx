@@ -10,31 +10,45 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mark3labs/mcp-go/mcp"
 )
 
 type BulkDef struct {
-	Name        string
-	Description string
-	Method      string
-	EndpointURL string
+	Name          string
+	Description   string
+	Method        string
+	EndpointURL   string
+	ResultSummary string
 }
 
 func (r *Registry) RegisterBulkTools() {
+	approveSavings := BulkDef{
+		Name:          "bulk_approve_savings",
+		Description:   "Approve pending savings applications only. Use activate_savings separately to activate each approved account.",
+		Method:        "POST",
+		EndpointURL:   "savingsaccounts/%v?command=approve",
+		ResultSummary: "This batch sends savings approval requests only. Activation is separate.",
+	}
+	legacyApproveSavings := approveSavings
+	legacyApproveSavings.Name = "bulk_approve_and_activate_savings"
+	legacyApproveSavings.Description = "Deprecated alias for bulk_approve_savings. " + approveSavings.Description
+
 	bulkDefs := []BulkDef{
-		{"bulk_search_clients", "Search multiple client names concurrently", "GET", "search"},
-		{"bulk_get_loan_status", "Get loan details for multiple loans concurrently", "GET", "loans/%v"},
-		{"bulk_disburse_loans", "Disburse multiple loans concurrently", "POST", "loans/%v?command=disburse"},
-		{"bulk_make_repayments", "Make loop repayments concurrently", "POST", "loans/%v/transactions?command=repayment"},
-		{"bulk_activate_clients", "Activate multiple clients concurrently", "POST", "clients/%v?command=activate"},
-		{"bulk_get_savings_balances", "Get savings details concurrently", "GET", "savingsaccounts/%v"},
-		{"bulk_apply_fees", "Apply fees to multiple loans simultaneously", "POST", "loans/%v/charges"},
-		{"bulk_close_accounts", "Close multiple savings accounts concurrently", "POST", "savingsaccounts/%v?command=close"},
-		{"bulk_create_savings_accounts", "Create multiple savings accounts concurrently", "POST", "savingsaccounts"},
-		{"bulk_approve_and_activate_savings", "Approve and activate multiple savings concurrently", "POST", "savingsaccounts/%v?command=approve"},
-		{"bulk_deposit_savings", "Deposit into multiple savings concurrently", "POST", "savingsaccounts/%v/transactions?command=deposit"},
+		{Name: "bulk_search_clients", Description: "Search multiple client names concurrently", Method: "GET", EndpointURL: "search"},
+		{Name: "bulk_get_loan_status", Description: "Get loan details for multiple loans concurrently", Method: "GET", EndpointURL: "loans/%v"},
+		{Name: "bulk_disburse_loans", Description: "Disburse multiple loans concurrently", Method: "POST", EndpointURL: "loans/%v?command=disburse"},
+		{Name: "bulk_make_repayments", Description: "Make loop repayments concurrently", Method: "POST", EndpointURL: "loans/%v/transactions?command=repayment"},
+		{Name: "bulk_activate_clients", Description: "Activate multiple clients concurrently", Method: "POST", EndpointURL: "clients/%v?command=activate"},
+		{Name: "bulk_get_savings_balances", Description: "Get savings details concurrently", Method: "GET", EndpointURL: "savingsaccounts/%v"},
+		{Name: "bulk_apply_fees", Description: "Apply fees to multiple loans simultaneously", Method: "POST", EndpointURL: "loans/%v/charges"},
+		{Name: "bulk_close_accounts", Description: "Close multiple savings accounts concurrently", Method: "POST", EndpointURL: "savingsaccounts/%v?command=close"},
+		{Name: "bulk_create_savings_accounts", Description: "Create multiple savings accounts concurrently", Method: "POST", EndpointURL: "savingsaccounts"},
+		approveSavings,
+		legacyApproveSavings,
+		{Name: "bulk_deposit_savings", Description: "Deposit into multiple savings concurrently", Method: "POST", EndpointURL: "savingsaccounts/%v/transactions?command=deposit"},
 	}
 
 	for _, d := range bulkDefs {
@@ -64,7 +78,7 @@ func (r *Registry) RegisterBulkTools() {
 
 			var wg sync.WaitGroup
 			results := make([]string, len(payloadArray))
-			errorsFound := false
+			var errorsFound atomic.Bool
 
 			for i, payload := range payloadArray {
 				wg.Add(1)
@@ -110,7 +124,7 @@ func (r *Registry) RegisterBulkTools() {
 					respData, err := r.Fineract.DoRequest(def.Method, endpoint, bodyParams, queryParams)
 					if err != nil {
 						results[idx] = fmt.Sprintf("Error on index %d: %v", idx, err)
-						errorsFound = true
+						errorsFound.Store(true)
 					} else {
 						results[idx] = string(respData)
 					}
@@ -119,11 +133,15 @@ func (r *Registry) RegisterBulkTools() {
 
 			wg.Wait()
 
-			finalOutput := "[" + strings.Join(results, ",") + "]"
-			if errorsFound {
-				return mcp.NewToolResultError("SUCCESS: Executed " + def.Name + ". Bulk execution completed with some errors: " + finalOutput), nil
+			summary := def.ResultSummary
+			if summary == "" {
+				summary = "Executed " + def.Name + "."
 			}
-			return mcp.NewToolResultText("SUCCESS: Executed " + def.Name + ". Result: " + finalOutput), nil
+			message := summary + " Result: [" + strings.Join(results, ",") + "]"
+			if errorsFound.Load() {
+				return mcp.NewToolResultError("Bulk execution completed with errors. " + message), nil
+			}
+			return mcp.NewToolResultText("SUCCESS: " + message), nil
 		})
 	}
 }
