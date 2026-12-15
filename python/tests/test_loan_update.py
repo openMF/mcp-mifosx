@@ -103,3 +103,26 @@ def test_fetch_error_is_preserved():
     with patch.object(fineract_client, "execute_get", return_value=error), patch.object(fineract_client, "execute_put") as put:
         assert update_loan.func(5, principal=2500) == error
     put.assert_not_called()
+
+
+@pytest.mark.parametrize("loan_id, changes", [
+    (True, {}),
+    (5, {"principal": True}),
+    (5, {"principal": False}),
+    (5, {"principal": float("nan")}),
+    (5, {"principal": float("inf")}),
+    (5, {"principal": float("-inf")}),
+    (5, {"months": True}),
+    (5, {"months": False}),
+    (5, {"product_id": True}),
+    (5, {"product_id": False}),
+])
+def test_rejects_invalid_numeric_inputs_without_api_calls(loan_id, changes):
+    with patch.object(fineract_client, "execute_get") as get, patch.object(
+        fineract_client, "execute_put"
+    ) as put:
+        result = update_loan.func(loan_id, **changes)
+
+    assert "error" in result
+    get.assert_not_called()
+    put.assert_not_called()
