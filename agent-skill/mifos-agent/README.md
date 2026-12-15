@@ -210,7 +210,7 @@ The `to_mcp_schema()` method exports `readOnly` and `destructive` as MCP-standar
 |---|---|---|---|---|
 | `get_loan_details` | Get loan status and balance | `loan_id: int` | — | — |
 | `get_repayment_schedule` | Get repayment schedule | `loan_id: int` | — | — |
-| `get_loan_transactions` | Get transaction history | `loan_id: int` | — | — |
+| `get_loan_transactions` | Get transaction history, without reversed (undone) transactions | `loan_id: int` | — | — |
 | `get_loan_template` | Get pre-filled loan template | `client_id: int` | `product_id: int` | — |
 | `create_loan` | Create individual loan | `client_id: int`, `principal: float`, `months: int` | `product_id=1` | — |
 | `create_group_loan` | Create group loan | `group_id: int`, `principal: float`, `months: int` | `product_id=1` | — |
@@ -229,7 +229,7 @@ The `to_mcp_schema()` method exports `readOnly` and `destructive` as MCP-standar
 | Tool | Description | Required Params | Optional Params | Flags |
 |---|---|---|---|---|
 | `get_savings_account` | Get savings details | `account_id: int` | — | — |
-| `get_savings_transactions` | Get transaction history | `account_id: int` | — | — |
+| `get_savings_transactions` | Get transaction history, without reversed (undone) transactions | `account_id: int` | — | — |
 | `create_savings_account` | Create savings account | `client_id: int` | `product_id=1` | — |
 | `approve_and_activate_savings` | Approve and activate | `account_id: int` | — | — |
 | `close_savings_account` | Close savings account | `account_id: int` | — | — |

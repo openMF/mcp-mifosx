@@ -30,7 +30,7 @@ Complete list of all 66 tools organized by domain. Each entry shows the tool nam
 |---|---|---|---|
 | `get_loan_details` | Get loan status, principal, balance, timeline | `loan_id: int` | — |
 | `get_repayment_schedule` | Get repayment schedule | `loan_id: int` | — |
-| `get_loan_transactions` | Get transaction history | `loan_id: int` | — |
+| `get_loan_transactions` | Get transaction history, without reversed (undone) transactions | `loan_id: int` | — |
 | `get_loan_template` | Get pre-filled loan template | `client_id: int` | `product_id: int` |
 | `create_loan` | Create individual loan application | `client_id: int`, `principal: float`, `months: int` | `product_id: int=1` |
 | `create_group_loan` | Create group loan application | `group_id: int`, `principal: float`, `months: int` | `product_id: int=1` |
@@ -49,7 +49,7 @@ Complete list of all 66 tools organized by domain. Each entry shows the tool nam
 | Tool | Description | Required Params | Optional Params |
 |---|---|---|---|
 | `get_savings_account` | Get savings account details | `account_id: int` | — |
-| `get_savings_transactions` | Get transaction history | `account_id: int` | — |
+| `get_savings_transactions` | Get transaction history, without reversed (undone) transactions | `account_id: int` | — |
 | `create_savings_account` | Create new savings account | `client_id: int` | `product_id: int=1` |
 | `approve_and_activate_savings` | Approve and activate in one action | `account_id: int` | — |
 | `close_savings_account` | Close a savings account | `account_id: int` | — |

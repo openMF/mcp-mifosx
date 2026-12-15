@@ -307,7 +307,7 @@ TOOL_REGISTRY: list[ToolSpec] = [
     ),
     ToolSpec(
         name="get_loan_transactions",
-        description="Get the transaction history for a loan (repayments, disbursements, charges).",
+        description="Get the transaction history for a loan (repayments, disbursements, charges). Reversed (undone) transactions are left out.",
         domain="loans",
         handler=loans.get_loan_transactions,
         parameters=[
@@ -466,7 +466,7 @@ TOOL_REGISTRY: list[ToolSpec] = [
     ),
     ToolSpec(
         name="get_savings_transactions",
-        description="Get transaction history for a savings account.",
+        description="Get transaction history for a savings account. Reversed (undone) transactions are left out.",
         domain="savings",
         handler=savings.get_savings_transactions,
         parameters=[
