@@ -20,7 +20,7 @@ func GetLoanToolDefs() []BaseToolDef {
 		},
 		{
 			Name: "get_repayment_schedule", Description: "Get repayment schedule for a loan",
-			Method: "GET", EndpointURL: "loans/%v/schedule", Params: []ToolParam{{Name: "loanId", Type: "number", Required: true, IsPathVar: true}},
+			Method: "GET", EndpointURL: "loans/%v?associations=repaymentSchedule", Params: []ToolParam{{Name: "loanId", Type: "number", Required: true, IsPathVar: true}},
 		},
 		{
 			Name: "get_loan_history", Description: "Get loan history",
