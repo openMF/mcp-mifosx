@@ -26,7 +26,8 @@ public interface LlmClient {
      * @param onToken   receives assistant text deltas for live streaming to the browser
      * @param onReasoning receives the model's reasoning deltas, where it produces any, kept
      *                  apart from the answer so the two are never shown as the same thing
-     * @param cancelled polled between chunks; when true the turn is abandoned quietly
+     * @param cancelled thread-safe signal that may be polled during blocking I/O.
+     *                  When true the turn is abandoned quietly.
      * @return the assembled result: final text plus any tool calls the model requested
      * @throws LlmException when the provider is unreachable, times out, or rejects the request
      */

@@ -254,9 +254,7 @@ public final class AgentLoop {
                 sink.emit(StreamEvent.done(conversationId));
                 return;
             } catch (RuntimeException e) {
-                // The response body is read as a stream of lines, and a connection that dies
-                // mid-read surfaces as an unchecked wrapper rather than the declared failure.
-                // Letting it escape leaves the officer watching a stream that never ends.
+                // End the SSE turn cleanly if the provider client throws an unexpected runtime failure.
                 sink.emit(StreamEvent.error(ErrorCode.LLM_UNAVAILABLE,
                         "The AI model stopped responding. Please try again.", true));
                 sink.emit(StreamEvent.done(conversationId));

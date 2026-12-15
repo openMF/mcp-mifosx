@@ -10,12 +10,17 @@ package org.mifos.community.copilot.core.llm;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZonedDateTime;
@@ -27,11 +32,15 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.stream.Stream;
 
 /**
  * Streaming client for any OpenAI-compatible chat-completions API: Groq cloud
@@ -44,16 +53,32 @@ import java.util.stream.Stream;
  */
 public final class OpenAiCompatibleLlmClient implements LlmClient {
 
+    private static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(180);
+    private static final int CANCELLATION_CHECK_MILLIS = 50;
+    private static final ScheduledThreadPoolExecutor WATCHDOG = new ScheduledThreadPoolExecutor(
+            1, Thread.ofPlatform().daemon().name("copilot-llm-watchdog").factory());
+    private static final LlmResult CANCELLED = new LlmResult("", List.of());
+
+    static {
+        WATCHDOG.setRemoveOnCancelPolicy(true);
+    }
+
     private final HttpClient http;
     private final ObjectMapper mapper = new ObjectMapper();
     private final String baseUrl;
     private final String apiKey;
     private final String model;
+    private final Duration timeout;
 
     public OpenAiCompatibleLlmClient(String baseUrl, String apiKey, String model) {
+        this(baseUrl, apiKey, model, DEFAULT_TIMEOUT);
+    }
+
+    OpenAiCompatibleLlmClient(String baseUrl, String apiKey, String model, Duration timeout) {
         this.baseUrl = baseUrl.replaceAll("/+$", "");
         this.apiKey = apiKey;
         this.model = model;
+        this.timeout = timeout;
         this.http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
     }
 
@@ -61,6 +86,9 @@ public final class OpenAiCompatibleLlmClient implements LlmClient {
     public LlmResult complete(List<Map<String, Object>> messages, List<Map<String, Object>> tools,
             Consumer<String> onToken, Consumer<String> onReasoning, BooleanSupplier cancelled)
             throws LlmException {
+        if (cancelled.getAsBoolean()) {
+            return CANCELLED;
+        }
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("model", model);
         body.put("messages", messages);
@@ -73,9 +101,7 @@ public final class OpenAiCompatibleLlmClient implements LlmClient {
         HttpRequest request;
         try {
             HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(baseUrl + "/chat/completions"))
-                    // Whole-exchange deadline: a hung provider must never pin a worker thread
-                    // forever. Generous because it also spans the full streamed response.
-                    .timeout(Duration.ofSeconds(180))
+                    .timeout(timeout)
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body)));
             if (apiKey != null && !apiKey.isBlank()) {
@@ -86,27 +112,76 @@ public final class OpenAiCompatibleLlmClient implements LlmClient {
             throw new LlmException("Failed to encode LLM request", e);
         }
 
-        HttpResponse<Stream<String>> response;
-        try {
-            response = http.send(request, HttpResponse.BodyHandlers.ofLines());
-        } catch (IOException | InterruptedException e) {
-            if (e instanceof InterruptedException) {
-                Thread.currentThread().interrupt();
+        long deadline = System.nanoTime() + timeout.toNanos();
+        BooleanSupplier expired = () -> System.nanoTime() - deadline >= 0;
+        BooleanSupplier stopped = () -> cancelled.getAsBoolean() || expired.getAsBoolean();
+        var exchange = http.sendAsync(request, HttpResponse.BodyHandlers.ofInputStream());
+        // The HTTP request timeout may end at the headers. Closing the raw body
+        // from outside the reader also unblocks it when no next line arrives.
+        var watchdog = WATCHDOG.scheduleWithFixedDelay(() -> {
+            if (stopped.getAsBoolean()) {
+                cancelExchange(exchange);
             }
-            throw new LlmException("LLM provider unreachable at " + baseUrl, e);
-        }
-        if (response.statusCode() != 200) {
-            response.body().close(); // Release the connection before bailing.
-            if (response.statusCode() == 429) {
-                throw new LlmException("LLM provider rate limit hit", null, true, false,
-                        retryAfterSeconds(response));
-            }
-            boolean refused = response.statusCode() == 400 || response.statusCode() == 401
-                    || response.statusCode() == 403 || response.statusCode() == 404;
-            throw new LlmException("LLM provider returned HTTP " + response.statusCode(), null, false, refused);
-        }
+        }, 0, CANCELLATION_CHECK_MILLIS, TimeUnit.MILLISECONDS);
 
-        return consumeStream(response.body(), onToken, onReasoning, cancelled);
+        try {
+            var response = exchange.get();
+            try (var reader = new BufferedReader(new InputStreamReader(response.body(), StandardCharsets.UTF_8))) {
+                if (cancelled.getAsBoolean()) {
+                    return CANCELLED;
+                }
+                if (response.statusCode() != 200) {
+                    throw responseError(response);
+                }
+                var result = consumeStream(reader, onToken, onReasoning, stopped);
+                if (cancelled.getAsBoolean()) {
+                    return CANCELLED;
+                }
+                // A closed body can look like EOF. A timed-out result must never
+                // reach the agent loop as a completed response with tool calls.
+                if (expired.getAsBoolean()) {
+                    throw new HttpTimeoutException("LLM response deadline exceeded");
+                }
+                return result;
+            }
+        } catch (InterruptedException e) {
+            cancelExchange(exchange);
+            Thread.currentThread().interrupt();
+            throw new LlmException("LLM provider unreachable at " + baseUrl, e);
+        } catch (IOException | ExecutionException | CancellationException e) {
+            if (cancelled.getAsBoolean()) {
+                return CANCELLED;
+            }
+            Throwable cause = e instanceof ExecutionException ? e.getCause() : e;
+            if (expired.getAsBoolean() || cause instanceof HttpTimeoutException) {
+                throw new LlmException("LLM response timed out", cause);
+            }
+            throw new LlmException("Failed to read the LLM response", cause);
+        } finally {
+            watchdog.cancel(false);
+        }
+    }
+
+    private static void cancelExchange(CompletableFuture<HttpResponse<InputStream>> exchange) {
+        // Cancel a request still waiting for headers, or close its body if the
+        // response has already won the race to complete the future.
+        exchange.thenAccept(response -> {
+            try {
+                response.body().close();
+            } catch (IOException ignored) {
+                // The exchange is already being abandoned.
+            }
+        });
+        exchange.cancel(true);
+    }
+
+    private static LlmException responseError(HttpResponse<?> response) {
+        if (response.statusCode() == 429) {
+            return new LlmException("LLM provider rate limit hit", null, true, false, retryAfterSeconds(response));
+        }
+        boolean refused = response.statusCode() == 400 || response.statusCode() == 401
+                || response.statusCode() == 403 || response.statusCode() == 404;
+        return new LlmException("LLM provider returned HTTP " + response.statusCode(), null, false, refused);
     }
 
     /**
@@ -120,8 +195,8 @@ public final class OpenAiCompatibleLlmClient implements LlmClient {
     private static final String[] REASONING_FIELDS = { "reasoning_content", "reasoning", "thinking" };
 
     /** Assemble content deltas and fragmented tool_calls from the SSE line stream. */
-    private LlmResult consumeStream(Stream<String> lines, Consumer<String> onToken, Consumer<String> onReasoning,
-            BooleanSupplier cancelled) throws LlmException {
+    private LlmResult consumeStream(BufferedReader reader, Consumer<String> onToken, Consumer<String> onReasoning,
+            BooleanSupplier stopped) throws IOException {
         StringBuilder text = new StringBuilder();
         // Only used by providers that leave <think> markers in the content. Anything that sends
         // reasoning in a field of its own never reaches it.
@@ -133,61 +208,63 @@ public final class OpenAiCompatibleLlmClient implements LlmClient {
         // OpenAI streams tool calls as fragments keyed by index: name arrives once,
         // the JSON `arguments` string arrives in pieces that must be concatenated.
         Map<Integer, PartialToolCall> partial = new TreeMap<>();
-        try (Stream<String> stream = lines) {
-            for (String line : (Iterable<String>) stream::iterator) {
-                if (cancelled.getAsBoolean()) {
-                    break;
-                }
-                if (!line.startsWith("data:")) {
-                    continue;
-                }
-                String payload = line.substring(5).trim();
-                if (payload.isEmpty() || "[DONE]".equals(payload)) {
-                    continue;
-                }
-                JsonNode delta = mapper.readTree(payload).path("choices").path(0).path("delta");
+        String line;
+        while (!stopped.getAsBoolean() && (line = reader.readLine()) != null) {
+            if (stopped.getAsBoolean()) {
+                break;
+            }
+            if (!line.startsWith("data:")) {
+                continue;
+            }
+            String payload = line.substring(5).trim();
+            if ("[DONE]".equals(payload)) {
+                break;
+            }
+            if (payload.isEmpty()) {
+                continue;
+            }
+            JsonNode delta = mapper.readTree(payload).path("choices").path(0).path("delta");
 
-                // Checked by key presence, not by truthiness: Ollama omits the key when there is
-                // no reasoning, DeepSeek sends an explicit null, and an empty string is a real
-                // value that neither means "absent".
-                for (String field : REASONING_FIELDS) {
-                    if (delta.hasNonNull(field) && !delta.get(field).asText().isEmpty()) {
-                        reasoningFieldSeen = true;
-                        onReasoning.accept(delta.get(field).asText());
-                    }
-                }
-
-                JsonNode content = delta.path("content");
-                if (content.isTextual() && !content.asText().isEmpty()) {
-                    if (reasoningFieldSeen) {
-                        // The provider is separating the two itself, so the content channel is
-                        // the answer and nothing else. Running the splitter over it as well
-                        // would only risk swallowing a client whose name contains a bracket.
-                        text.append(content.asText());
-                        onToken.accept(content.asText());
-                    } else {
-                        inlineThinking.accept(content.asText());
-                    }
-                }
-                for (JsonNode fragment : delta.path("tool_calls")) {
-                    int index = fragment.path("index").asInt(0);
-                    PartialToolCall call = partial.computeIfAbsent(index, (i) -> new PartialToolCall());
-                    if (fragment.hasNonNull("id")) {
-                        call.id = fragment.get("id").asText();
-                    }
-                    JsonNode function = fragment.path("function");
-                    if (function.hasNonNull("name")) {
-                        call.name = function.get("name").asText();
-                    }
-                    if (function.hasNonNull("arguments")) {
-                        call.arguments.append(function.get("arguments").asText());
-                    }
+            // Checked by key presence, not by truthiness: Ollama omits the key when there is
+            // no reasoning, DeepSeek sends an explicit null, and an empty string is a real
+            // value that neither means "absent".
+            for (String field : REASONING_FIELDS) {
+                if (delta.hasNonNull(field) && !delta.get(field).asText().isEmpty()) {
+                    reasoningFieldSeen = true;
+                    onReasoning.accept(delta.get(field).asText());
                 }
             }
-            // Nothing more is coming, so a tail held back as a possible marker is simply text.
+
+            JsonNode content = delta.path("content");
+            if (content.isTextual() && !content.asText().isEmpty()) {
+                if (reasoningFieldSeen) {
+                    // The provider is separating the two itself, so the content channel is
+                    // the answer and nothing else. Running the splitter over it as well
+                    // would only risk swallowing a client whose name contains a bracket.
+                    text.append(content.asText());
+                    onToken.accept(content.asText());
+                } else {
+                    inlineThinking.accept(content.asText());
+                }
+            }
+            for (JsonNode fragment : delta.path("tool_calls")) {
+                int index = fragment.path("index").asInt(0);
+                PartialToolCall call = partial.computeIfAbsent(index, (i) -> new PartialToolCall());
+                if (fragment.hasNonNull("id")) {
+                    call.id = fragment.get("id").asText();
+                }
+                JsonNode function = fragment.path("function");
+                if (function.hasNonNull("name")) {
+                    call.name = function.get("name").asText();
+                }
+                if (function.hasNonNull("arguments")) {
+                    call.arguments.append(function.get("arguments").asText());
+                }
+            }
+        }
+        if (!stopped.getAsBoolean()) {
+            // Flush any text the splitter held while looking for a marker.
             inlineThinking.finish();
-        } catch (IOException e) {
-            throw new LlmException("Failed to read the LLM stream", e);
         }
 
         List<LlmToolCall> calls = new ArrayList<>();
