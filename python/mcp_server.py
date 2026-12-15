@@ -1104,7 +1104,9 @@ def create_report_definition(reportName: str, reportType: str, reportSql: str, d
 @mcp.tool()
 @safe_tool("update_report_definition")
 def update_report_definition(reportId: int, reportName: str = None, reportType: str = None, reportSql: str = None, description: str = None) -> dict:
-    """Update an existing report definition. Only provided fields are changed."""
+    """Update an existing report definition. At least one field (reportName, reportType,
+    reportSql, or description) is required; without one, nothing is submitted.
+    Only provided fields are changed."""
     return update_report.func(reportId, reportName, reportType, reportSql, description)
 
 

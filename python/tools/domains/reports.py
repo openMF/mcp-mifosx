@@ -84,8 +84,13 @@ def update_report(
     description: str = None,
 ):
     """Answers: 'Update the SQL for report #5' or 'Rename this report'.
-    Only the fields you pass will be changed."""
+    At least one field (report_name, report_type, report_sql, or description) is required;
+    without one, nothing is submitted. Only the fields you pass will be changed."""
     logger.info(f"[Tool] Updating report #{report_id}...")
+    if report_name is None and report_type is None and report_sql is None and description is None:
+        return {"error": "Provide at least one field to update: report_name, "
+                         "report_type, report_sql, or description. An update request "
+                         "without a field would change nothing."}
     payload = {}
     if report_name is not None:
         payload["reportName"] = report_name
