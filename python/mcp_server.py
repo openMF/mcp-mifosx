@@ -738,10 +738,13 @@ def _charge_required(applies_to: str) -> dict:
 @mcp.tool()
 @safe_tool("waive_loan_interest")
 def waive_loan_interest(loanId: int, amount: float, note: str = "AI Authorized Waiver") -> dict:
-    """Waive interest on a loan. Validates loanId exists before executing."""
+    """Waive interest on an active loan. Validates loanId exists and is in Active status before executing."""
     check = get_loan_details.func(loanId)
     if not isinstance(check, dict) or "error" in check:
         return _prefetch_failure(check, f"Loan ID {loanId} not found. Check get_client_accts to see valid loanIds.")
+    status = check.get("status", {}).get("value", "")
+    if "active" not in status.lower():
+        return {"error": f"Loan {loanId} is in status '{status}'. Only Active loans can have interest waived."}
     return waive_interest.func(loanId, amount, note)
 
 @mcp.tool()
