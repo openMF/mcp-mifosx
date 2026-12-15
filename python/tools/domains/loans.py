@@ -410,11 +410,19 @@ def reschedule_loan(loan_id: int, reschedule_from_date: str, adjusted_due_date: 
                     reschedule_reason_id: int = None):
     """Answers: 'Reschedule loan 123 starting from 15 March 2026' or 'Give client 2 extra months on their loan'
     Submits a loan reschedule request. Dates must be in 'dd MMMM yyyy' format (e.g. '15 March 2026').
-    At least one modification (adjusted_due_date, new_interest_rate, grace_on_principal, or extra_terms) is required.
+    At least one modification (adjusted_due_date, new_interest_rate, grace_on_principal, or extra_terms) is required;
+    without one, nothing is submitted.
     Fineract requires a reschedule reason (a LoanRescheduleReason code value). Without
     reschedule_reason_id nothing is submitted; the reasons configured in Fineract are
     returned so the user can pick one."""
     logger.info(f"[Tool] Submitting reschedule request for Loan #{loan_id}...")
+    # Checked before the reason lookup: with nothing to modify there is no
+    # request to justify, so no template call is spent fetching reasons.
+    if (not adjusted_due_date and new_interest_rate is None
+            and grace_on_principal is None and extra_terms is None):
+        return {"error": "Provide at least one modification: adjusted_due_date, "
+                         "new_interest_rate, grace_on_principal, or extra_terms. "
+                         "A reschedule request without a modification would change nothing."}
     if reschedule_reason_id is None:
         return _reschedule_reason_required()
     today = get_fineract_today()
