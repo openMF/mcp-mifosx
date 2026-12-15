@@ -43,7 +43,16 @@ def _normalize_history_date(value: str | list[int] | None) -> str:
 @tool
 def get_loan_history(loan_id: int):
     """Answers: 'Show me the full transaction history for Loan #12345', 'What was the last repayment?',
-    'How much has been paid so far on this loan?', 'Create a loan with the same terms as the previous cycle'"""
+    'How much has been paid so far on this loan?', 'Create a loan with the same terms as the previous cycle'.
+
+    Term metadata:
+        termFrequency: original Fineract term count, or None when absent.
+        termPeriodFrequencyType: original Fineract unit metadata (id/code/value),
+            or None when absent. Preserve the unit without converting it.
+        termMonths: compatibility alias for termFrequency only when the unit's
+            id is 2 (Months); None for other or missing units. Display labels
+            may be localized, so they are not used to identify monthly terms.
+    """
     logger.info(f"[Tool] Fetching full transaction history for Loan #{loan_id}...")
     response = fineract_client.execute_get(
         f"loans/{loan_id}?associations=transactions,repaymentSchedule,charges,notes"
@@ -55,6 +64,8 @@ def get_loan_history(loan_id: int):
     summary   = response.get("summary", {})
     timeline  = response.get("timeline", {})
     status    = response.get("status", {}).get("value", "Unknown")
+    term_frequency = response.get("termFrequency")
+    term_period = response.get("termPeriodFrequencyType")
 
     # Fineract returns loan and transaction notes together, newest first.
     notes_by_transaction = {}
@@ -103,7 +114,9 @@ def get_loan_history(loan_id: int):
         "principal":          response.get("principal"),
         "currency":           (response.get("currency") or {}).get("code"),
         "interestRate":       response.get("interestRatePerPeriod"),
-        "termMonths":         response.get("termFrequency"),
+        "termFrequency":      term_frequency,
+        "termPeriodFrequencyType": term_period,
+        "termMonths":         term_frequency if isinstance(term_period, dict) and term_period.get("id") == 2 else None,
         "product":            response.get("loanProductName"),
         "disbursedOn":        _normalize_history_date(timeline.get("actualDisbursementDate")),
         "totalRepaid":        summary.get("totalRepaymentTransaction"),
