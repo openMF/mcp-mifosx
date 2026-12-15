@@ -91,6 +91,11 @@ def _assess_capture(image_path: str) -> Tuple[dict, Optional[bytes]]:
     resolved = _resolve_capture_path(image_path)
     if resolved is None:
         return {"error": "capture directory not allowed"}, None
+    # Windows raises PermissionError (not IsADirectoryError) when opening a
+    # directory, so directories are detected portably before the open; the
+    # IsADirectoryError clause below stays for a POSIX swap between the two.
+    if os.path.isdir(resolved):
+        return {"error": f"{image_path} is a directory — pass the photo file"}, None
     try:
         with open(resolved, "rb") as fh:
             image_bytes = fh.read()
