@@ -290,35 +290,41 @@ func (c *FineractClient) DoMultipartRequest(method, endpoint string, fields map[
 		writer.WriteField(key, val)
 	}
 
-	// Create a minimal dummy file part with correct MIME type
-	ext := strings.ToLower(filepath.Ext(fields["name"]))
-	mimeType := mime.TypeByExtension(ext)
-	if mimeType == "" {
-		mimeType = "application/octet-stream"
-	}
+	// Fineract replaces the stored file with any file part it receives, so only a
+	// new document gets one. An update without it changes just the fields sent.
+	if method == http.MethodPost {
+		// Create a minimal dummy file part with correct MIME type
+		ext := strings.ToLower(filepath.Ext(fields["name"]))
+		mimeType := mime.TypeByExtension(ext)
+		if mimeType == "" {
+			mimeType = "application/octet-stream"
+		}
 
-	h := make(textproto.MIMEHeader)
-	h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="file"; filename="%s"`, fields["name"]))
-	h.Set("Content-Type", mimeType)
+		h := make(textproto.MIMEHeader)
+		h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="file"; filename="%s"`, fields["name"]))
+		h.Set("Content-Type", mimeType)
 
-	part, err := writer.CreatePart(h)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create file part: %w", err)
-	}
+		part, err := writer.CreatePart(h)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create file part: %w", err)
+		}
 
-	// Provide convincing dummy content to pass Fineract's deep MIME check
-	var dummyContent []byte
-	switch ext {
-	case ".pdf":
-		dummyContent = []byte("%PDF-1.4\n%placeholder")
-	case ".png":
-		dummyContent = []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR...")
-	case ".jpg", ".jpeg":
-		dummyContent = []byte("\xff\xd8\xff...")
-	default:
-		dummyContent = []byte("placeholder dummy content")
+		// Provide convincing dummy content to pass Fineract's deep MIME check
+		var dummyContent []byte
+		switch ext {
+		case ".pdf":
+			dummyContent = []byte("%PDF-1.4\n%placeholder")
+		case ".png":
+			dummyContent = []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR...")
+		case ".jpg", ".jpeg":
+			dummyContent = []byte("\xff\xd8\xff...")
+		default:
+			dummyContent = []byte("placeholder dummy content")
+		}
+		if _, err := part.Write(dummyContent); err != nil {
+			return nil, fmt.Errorf("failed to write file part: %w", err)
+		}
 	}
-	part.Write(dummyContent)
 
 	writer.Close()
 

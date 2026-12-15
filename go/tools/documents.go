@@ -180,16 +180,18 @@ func (r *Registry) RegisterNativeDocumentTools() {
 					return mcp.NewToolResultError(fmt.Sprintf("Both '%s' and 'documentId' are required", pName)), nil
 				}
 
-				// For PUT, if name isn't provided, we might still need a dummy filename for the multipart resolver
-				if name == "" {
-					name = "updated_document.pdf"
+				fields := map[string]string{}
+				if name != "" {
+					fields["name"] = name
+				}
+				if desc != "" {
+					fields["description"] = desc
+				}
+				if len(fields) == 0 {
+					return mcp.NewToolResultError("Nothing to update: give a new name, a new description or both"), nil
 				}
 
 				endpoint := fmt.Sprintf("%s/%s/documents/%s", urlPfx, entityId, docId)
-				fields := map[string]string{
-					"name":        name,
-					"description": desc,
-				}
 
 				data, err := r.Fineract.DoMultipartRequest("PUT", endpoint, fields)
 				if err != nil {
