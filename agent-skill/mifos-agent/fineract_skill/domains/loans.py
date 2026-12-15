@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 from fineract_skill.client import FineractClient, FineractError
+from fineract_skill.domains.products import product_required
 from fineract_skill.helpers import fineract_today, fmt_date, invalid_payment_type, safe_result
 
 # ── Read ───────────────────────────────────────────────────────────────
@@ -143,7 +144,7 @@ def create_loan(
     principal: float,
     months: int,
     *,
-    product_id: int = 1,
+    product_id: int | None = None,
 ) -> dict[str, Any]:
     """Create a new individual loan application.
 
@@ -155,9 +156,12 @@ def create_loan(
         Loan principal amount.
     months : int
         Repayment term in months.
-    product_id : int
-        Loan product ID. Default ``1``.
+    product_id : int or None
+        One of this tenant's loan products. Fineract requires one; without it nothing
+        is created and the configured loan products are returned to ask from.
     """
+    if product_id is None:
+        return product_required(client, "loan")
     today = fineract_today()
     payload = {
         "clientId": client_id,
@@ -192,7 +196,7 @@ def create_group_loan(
     principal: float,
     months: int,
     *,
-    product_id: int = 1,
+    product_id: int | None = None,
 ) -> dict[str, Any]:
     """Create a group loan application.
 
@@ -204,9 +208,12 @@ def create_group_loan(
         Loan principal.
     months : int
         Term in months.
-    product_id : int
-        Loan product ID.
+    product_id : int or None
+        One of this tenant's loan products. Fineract requires one; without it nothing
+        is created and the configured loan products are returned to ask from.
     """
+    if product_id is None:
+        return product_required(client, "loan")
     today = fineract_today()
     payload = {
         "groupId": group_id,
