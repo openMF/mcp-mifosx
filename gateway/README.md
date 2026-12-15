@@ -207,6 +207,9 @@ What to expect:
 - **Until the datatable exists, or for an officer without the grant**, the officer still gets
   their answer and the gateway logs `Copilot turn was not filed in Fineract` with the correlation
   id and Fineract's status. It never logs what the turn said.
+- **Each turn is tried once.** If Fineract is down, or the gateway is killed while turns are still
+  waiting, those turns are not on the record. The officer still gets their answer. Keeping a turn
+  to file later would mean storing the officer's password with it.
 - **Very long turns are shortened to fit.** Fineract keeps each audit entry in a `TEXT` column,
   which holds 65,535 bytes on MySQL and MariaDB and refuses anything longer. The reasoning is
   shortened first, then the answer, each ending in `[shortened to fit the audit record]`.

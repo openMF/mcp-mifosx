@@ -8,7 +8,6 @@
 package org.mifos.community.copilot.core.convo;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.mifos.community.copilot.core.auth.CallContext;
@@ -21,7 +20,6 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -49,6 +47,9 @@ import java.util.regex.Pattern;
  * <p>Turns are filed on one background thread, in the order they finished. The officer's stream
  * closes as soon as the answer is complete, rather than waiting on Fineract, and a card is
  * always filed before the decision taken on it.
+ *
+ * <p>A turn Fineract cannot take is logged and not kept for later. Filing it later would mean
+ * storing the officer's password next to it.
  */
 public final class FineractTurnLog implements TurnLog, AutoCloseable {
 
@@ -62,8 +63,8 @@ public final class FineractTurnLog implements TurnLog, AutoCloseable {
     /** Appended where a field had to be shortened, so a reader knows the record is not whole. */
     static final String SHORTENED = " [shortened to fit the audit record]";
 
-    /** The names Fineract accepts for a datatable, so a setting cannot reshape the request path. */
-    private static final Pattern DATATABLE_NAME = Pattern.compile("[a-z][a-z0-9_]{0,49}");
+    /** Fineract's own rule for a datatable name, without the spaces, which a path cannot carry. */
+    private static final Pattern DATATABLE_NAME = Pattern.compile("[a-zA-Z][a-zA-Z0-9_-]{0,48}[a-zA-Z0-9]");
 
     private static final Duration TIMEOUT = Duration.ofSeconds(15);
 
@@ -84,7 +85,10 @@ public final class FineractTurnLog implements TurnLog, AutoCloseable {
     private final String provider;
     private final Executor filer;
 
-    /** Who each credential belongs to, keyed by fingerprint. Only answers Fineract gave are kept. */
+    /**
+     * Who each credential belongs to, keyed by fingerprint. Only answers Fineract gave are kept,
+     * and only until it refuses a row, since the officer may have moved to another office.
+     */
     private final Map<String, Officer> officers = new ConcurrentHashMap<>();
 
     private record Officer(long userId, long officeId) {}
@@ -126,7 +130,7 @@ public final class FineractTurnLog implements TurnLog, AutoCloseable {
     FineractTurnLog(String fineractBaseUrl, String apiPath, String datatable, String model, String provider,
             Executor filer) {
         if (datatable == null || !DATATABLE_NAME.matcher(datatable).matches()) {
-            throw new IllegalArgumentException("Not a datatable name Fineract accepts: " + datatable);
+            throw new IllegalArgumentException("Not a datatable name the gateway can use: " + datatable);
         }
         this.apiRoot = fineractBaseUrl.replaceAll("/+$", "") + FineractRestToolExecutor.normalizeApiPath(apiPath);
         this.datatable = datatable;
@@ -164,18 +168,23 @@ public final class FineractTurnLog implements TurnLog, AutoCloseable {
 
     private void file(CallContext context, Turn turn) {
         try {
+            Officer known = officers.get(context.fingerprint());
             Optional<Officer> officer = officer(context);
             if (officer.isEmpty()) {
                 warn(context, "the officer could not be identified");
                 return;
             }
-            HttpResponse<String> response = http.send(request(context,
-                    "/datatables/" + datatable + "/" + officer.get().officeId())
-                    .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofByteArray(row(turn, officer.get().userId())))
-                    .build(), HttpResponse.BodyHandlers.ofString());
-            if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                warn(context, "Fineract answered " + response.statusCode());
+            int status = post(context, turn, officer.get());
+            if (status >= 400 && status < 500) {
+                officers.remove(context.fingerprint());
+                // Only a remembered officer can be out of date, and only a new answer is worth a retry.
+                Optional<Officer> current = known == null ? officer : officer(context);
+                if (current.isPresent() && !current.equals(officer)) {
+                    status = post(context, turn, current.get());
+                }
+            }
+            if (status < 200 || status >= 300) {
+                warn(context, "Fineract answered " + status);
             }
         } catch (IOException | RuntimeException e) {
             warn(context, e.getClass().getSimpleName());
@@ -185,7 +194,14 @@ public final class FineractTurnLog implements TurnLog, AutoCloseable {
         }
     }
 
-    /** The row as Fineract will store it, shortened if it would not fit the audit record. */
+    private int post(CallContext context, Turn turn, Officer officer) throws IOException, InterruptedException {
+        return http.send(request(context, "/datatables/" + datatable + "/" + officer.officeId())
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofByteArray(row(turn, officer.userId())))
+                .build(), HttpResponse.BodyHandlers.discarding()).statusCode();
+    }
+
+    /** The row to send, shortened if what Fineract stores of it would not fit the audit record. */
     byte[] row(Turn turn, long userId) throws JsonProcessingException {
         ObjectNode row = mapper.createObjectNode()
                 .put("conversation_id", turn.conversationId())
@@ -200,7 +216,7 @@ public final class FineractTurnLog implements TurnLog, AutoCloseable {
         }
         // Reasoning gives way first: it is the officer's answer that a reviewer needs whole.
         for (String field : List.of("reasoning", "response")) {
-            if (mapper.writeValueAsBytes(row).length <= MAX_ROW_BYTES || !row.hasNonNull(field)) {
+            if (storedBytes(row) <= MAX_ROW_BYTES || !row.hasNonNull(field)) {
                 continue;
             }
             // How many bytes a character costs once written varies from one to twelve, so the
@@ -211,7 +227,7 @@ public final class FineractTurnLog implements TurnLog, AutoCloseable {
             while (tooLong - fits > 1) {
                 int keep = (fits + tooLong) >>> 1;
                 row.put(field, shortened(text, keep));
-                if (mapper.writeValueAsBytes(row).length <= MAX_ROW_BYTES) {
+                if (storedBytes(row) <= MAX_ROW_BYTES) {
                     fits = keep;
                 } else {
                     tooLong = keep;
@@ -220,6 +236,26 @@ public final class FineractTurnLog implements TurnLog, AutoCloseable {
             row.put(field, shortened(text, fits));
         }
         return mapper.writeValueAsBytes(row);
+    }
+
+    /**
+     * The most bytes {@code row} takes once Fineract has stored it. Fineract writes the row again with
+     * Gson, which turns each of the characters below into a six-byte code.
+     */
+    private int storedBytes(ObjectNode row) throws JsonProcessingException {
+        byte[] sent = mapper.writeValueAsBytes(row);
+        String json = new String(sent, StandardCharsets.UTF_8);
+        int bytes = sent.length;
+        for (int i = 0; i < json.length(); i++) {
+            switch (json.charAt(i)) {
+                case '\'', '<', '>', '&', '=' -> bytes += 5;
+                case 0x2028, 0x2029 -> bytes += 3; // Line and paragraph separators, three bytes as sent.
+                default -> {
+                    // Sent and stored at the same size.
+                }
+            }
+        }
+        return bytes;
     }
 
     /** The first {@code keep} characters of {@code text}, marked as shortened. */
@@ -245,50 +281,17 @@ public final class FineractTurnLog implements TurnLog, AutoCloseable {
         }
     }
 
-    /**
-     * Who the credential belongs to, as Fineract reports it.
-     *
-     * <p>Fineract answers a sign-in with the user's id and office and has no other way to say who
-     * a Basic credential is. The password is already in the header this gateway forwards on every
-     * call, so nothing new is being trusted or held, and it never leaves this method.
-     */
+    /** Who the credential belongs to, as Fineract's sign-in reports it. */
     private Optional<Officer> officer(CallContext context) throws IOException, InterruptedException {
-        String key = context.fingerprint();
-        Officer known = officers.get(key);
+        Officer known = officers.get(context.fingerprint());
         if (known != null) {
             return Optional.of(known);
         }
-        String header = context.authorizationHeader();
-        if (!header.regionMatches(true, 0, "Basic ", 0, 6)) {
-            return Optional.empty();
-        }
-        String decoded;
-        try {
-            decoded = new String(Base64.getDecoder().decode(header.substring(6).trim()), StandardCharsets.UTF_8);
-        } catch (IllegalArgumentException e) {
-            return Optional.empty();
-        }
-        int split = decoded.indexOf(':');
-        if (split < 0) {
-            return Optional.empty();
-        }
-        ObjectNode credentials = mapper.createObjectNode()
-                .put("username", decoded.substring(0, split))
-                .put("password", decoded.substring(split + 1));
-        HttpResponse<String> response = http.send(request(context, "/authentication")
-                .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(credentials)))
-                .build(), HttpResponse.BodyHandlers.ofString());
-        if (response.statusCode() < 200 || response.statusCode() >= 300) {
-            return Optional.empty();
-        }
-        JsonNode body = mapper.readTree(response.body());
-        if (!body.path("userId").canConvertToLong() || !body.path("officeId").canConvertToLong()) {
-            return Optional.empty();
-        }
-        Officer officer = new Officer(body.get("userId").asLong(), body.get("officeId").asLong());
-        officers.put(key, officer);
-        return Optional.of(officer);
+        Optional<Officer> officer = FineractRestToolExecutor.signIn(http, mapper, apiRoot, context)
+                .filter((body) -> body.path("userId").canConvertToLong() && body.path("officeId").canConvertToLong())
+                .map((body) -> new Officer(body.get("userId").asLong(), body.get("officeId").asLong()));
+        officer.ifPresent((found) -> officers.put(context.fingerprint(), found));
+        return officer;
     }
 
     private HttpRequest.Builder request(CallContext context, String resourcePath) {

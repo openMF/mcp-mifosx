@@ -58,6 +58,7 @@ class FineractTurnLogTest {
 
     private int signInStatus = 200;
     private int rowStatus = 200;
+    private int officeId = 4;
 
     private final CallContext officer = new CallContext("Basic "
             + Base64.getEncoder().encodeToString("priya:secret".getBytes(StandardCharsets.UTF_8)),
@@ -91,7 +92,7 @@ class FineractTurnLogTest {
             status = signInStatus;
             answer = signInBody != null ? signInBody
                     : "{\"username\":\"" + username + "\",\"userId\":" + USER_IDS.getOrDefault(username, 0)
-                            + ",\"officeId\":4}";
+                            + ",\"officeId\":" + officeId + "}";
         } else {
             if (rowDelayMillis > 0) {
                 try {
@@ -101,7 +102,8 @@ class FineractTurnLogTest {
                 }
             }
             rows.add(body);
-            status = rowStatus;
+            // Fineract answers 404 for an office the officer cannot reach.
+            status = path.endsWith("/" + officeId) ? rowStatus : 404;
             answer = "{\"officeId\":4,\"resourceId\":1}";
         }
         byte[] bytes = answer.getBytes(StandardCharsets.UTF_8);
@@ -136,7 +138,7 @@ class FineractTurnLogTest {
         assertThat(row.get("provider").asText()).isEqualTo("groq");
         assertThat(row.get("client_id").asLong()).isEqualTo(9);
         // Written as the officer, in their tenant, so Fineract's audit names them as the maker.
-        assertThat(authorizations).containsOnly(officer.authorizationHeader());
+        assertThat(authorizations).last().isEqualTo(officer.authorizationHeader());
         assertThat(tenants).containsOnly("default");
         assertThat(correlations).containsOnly("corr-1");
         // The sign-in carries the officer's own username and password, read from their header.
@@ -336,11 +338,49 @@ class FineractTurnLogTest {
 
     @ParameterizedTest
     @NullAndEmptySource
-    @ValueSource(strings = { "../clients", "copilot_conversation/1", "copilot_conversation?x=1", "Copilot",
-            "1table", "a b", "copilot%2Fconversation" })
-    void aDatatableNameThatCouldReshapeTheRequestIsRefusedAtStartup(String name) {
+    @ValueSource(strings = { "../clients", "copilot_conversation/1", "copilot_conversation?x=1", "1table",
+            "a b", "copilot%2Fconversation", "x", "trailing_",
+            "a23456789012345678901234567890123456789012345678901" })
+    void aDatatableNameTheGatewayCannotUseIsRefusedAtStartup(String name) {
         assertThatThrownBy(() -> new FineractTurnLog(baseUrl, "/fineract-provider/api/v1", name, "m", "p"))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "Copilot_Mixed", "copilot-dash", "c2",
+            "a2345678901234567890123456789012345678901234567890" })
+    void aDatatableNameFineractAcceptsIsAcceptedHere(String name) {
+        new FineractTurnLog(baseUrl, "/fineract-provider/api/v1", name, "m", "p", Runnable::run)
+                .record(officer, turn("", "one"));
+
+        assertThat(paths).last().isEqualTo("/fineract-provider/api/v1/datatables/" + name + "/4");
+    }
+
+    @Test
+    void anOfficerWhoMovedOfficeIsFiledInTheNewOneWithoutARestart() {
+        FineractTurnLog log = log();
+        log.record(officer, turn("", "before the move"));
+        officeId = 7;
+        paths.clear();
+
+        log.record(officer, turn("", "after the move"));
+        log.record(officer, turn("", "and the next"));
+
+        assertThat(paths).containsExactly("/fineract-provider/api/v1/datatables/copilot_conversation/4",
+                "/fineract-provider/api/v1/authentication",
+                "/fineract-provider/api/v1/datatables/copilot_conversation/7",
+                "/fineract-provider/api/v1/datatables/copilot_conversation/7");
+    }
+
+    @Test
+    void aRowRefusedForAnotherReasonIsNotSentAgain() {
+        FineractTurnLog log = log();
+        log.record(officer, turn("", "one"));
+        rowStatus = 403;
+
+        log.record(officer, turn("", "two"));
+
+        assertThat(rows).hasSize(2);
     }
 
     @Test
@@ -383,6 +423,22 @@ class FineractTurnLogTest {
         // Keeps as much as fits, not as little as a worst-case estimate would allow.
         assertThat(row.length).isGreaterThan(FineractTurnLog.MAX_ROW_BYTES - 100);
         assertThat(mapper.readTree(row).get("reasoning").asText()).isEqualTo(FineractTurnLog.SHORTENED.strip());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "it's a=b; ", "<b>&</b>", "a\u2028b\u2029" })
+    void charactersFineractStoresAsLongerCodesAreCountedAtTheirStoredSize(String text) throws Exception {
+        FineractTurnLog log = log();
+
+        byte[] row = log.row(turn("", text.repeat(20_000)), 5);
+
+        // The row as Fineract keeps it in the audit, where each of these is six characters long.
+        String stored = new String(row, StandardCharsets.UTF_8);
+        for (String character : List.of("'", "<", ">", "&", "=", "\u2028", "\u2029")) {
+            stored = stored.replace(character, "\\u%04x".formatted((int) character.charAt(0)));
+        }
+        assertThat(stored.getBytes(StandardCharsets.UTF_8).length)
+                .isBetween(FineractTurnLog.MAX_ROW_BYTES - 100, FineractTurnLog.MAX_ROW_BYTES);
     }
 
     @Test
