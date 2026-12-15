@@ -128,9 +128,13 @@ def close_client(client_id: int, closure_reason_id: Optional[int] = None):
 
 # --- GROUP & CENTER OPERATIONS ---
 
-@tool
+@tool("create_active_group")
 def create_group(name: str, office_id: int, client_members: list = None):
-    """Answers: 'Create a new lending group called The Innovators'"""
+    """Answers: 'Create a new lending group called The Innovators'
+
+    Creates the group active as of today and optionally enrolls client_members
+    right away. For a group that stays pending until it is activated, use
+    create_pending_group instead."""
     logger.info(f"[Tool] Creating Group: {name}...")
     today = get_fineract_today()
 
