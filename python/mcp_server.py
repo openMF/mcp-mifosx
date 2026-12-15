@@ -611,6 +611,7 @@ def get_repayment_sched(loanId: int) -> dict:
                 "principalDue":     p.get("principalDue", 0),
                 "interestDue":      p.get("interestDue", 0),
                 "feesDue":          p.get("feeChargesDue", 0),
+                "penaltiesDue":     p.get("penaltyChargesDue") or 0,
                 "totalDue":         p.get("totalDueForPeriod", 0),
                 "totalPaid":        p.get("totalPaidForPeriod", 0),
                 "isComplete":       p.get("complete", False),
