@@ -337,6 +337,6 @@ def get_client_transactions(client: FineractClient, client_id: int) -> dict[str,
 def get_client_addresses(client: FineractClient, client_id: int) -> dict[str, Any]:
     """Get addresses registered for a client."""
     try:
-        return safe_result(client.get(f"clients/{client_id}/addresses"))
+        return safe_result(client.get(f"client/{client_id}/addresses"))
     except FineractError as exc:
         return safe_result(None, error=str(exc))
