@@ -602,32 +602,73 @@ describe('ModelStore', () => {
       expect(store.state).toBe('idle');
     });
 
-    it('releases context if unloadModel is called while initLlama is pending', async () => {
-      await store.profileAndSelectBestModel();
-      (RNFS.exists as any).mockResolvedValue(true);
+    it.each(['unloadModel', 'handleMemoryWarning'] as const)(
+      'blocks new loads until the cancelled context is released after %s', async (action) => {
+        await store.profileAndSelectBestModel();
+        (RNFS.exists as any).mockResolvedValue(true);
 
-      let resolveInit: any;
-      (initLlama as any).mockImplementationOnce(
-        () =>
-          new Promise(resolve => {
-            resolveInit = resolve;
+        let resolveInit: any;
+        (initLlama as any).mockImplementationOnce(
+          () =>
+            new Promise(resolve => {
+              resolveInit = resolve;
+            }),
+        );
+
+        const loadPromise = store.loadModel();
+        await new Promise(resolve => setImmediate(resolve));
+        expect(store.state).toBe('loading');
+
+        // Both unmount and memory pressure must invalidate the pending load.
+        await store[action]();
+        expect(store.state).toBe('idle');
+
+        await expect(store.loadModel()).rejects.toThrow('Previous model initialization is still pending.');
+        expect(initLlama).toHaveBeenCalledTimes(1);
+
+        let resolveRelease: () => void = () => {};
+        mockContext.release.mockImplementationOnce(
+          () => new Promise<void>(resolve => {
+            resolveRelease = resolve;
           }),
+        );
+        resolveInit(mockContext);
+        await new Promise(resolve => setImmediate(resolve));
+        expect(mockContext.release).toHaveBeenCalledTimes(1);
+        await expect(store.loadModel()).rejects.toThrow('Previous model initialization is still pending.');
+        expect(initLlama).toHaveBeenCalledTimes(1);
+
+        resolveRelease();
+        await loadPromise;
+
+        expect(mockContext.release).toHaveBeenCalledTimes(1);
+        expect(store.state).toBe('idle');
+        expect(store.isReady).toBe(false);
+
+        await store.loadModel();
+        expect(initLlama).toHaveBeenCalledTimes(2);
+        expect(store.isReady).toBe(true);
+      },
+    );
+
+    it('allows a new load after a cancelled initialization rejects', async () => {
+      await store.profileAndSelectBestModel();
+      let rejectInit: (error: Error) => void = () => {};
+      (initLlama as any).mockImplementationOnce(
+        () => new Promise((_, reject) => {
+          rejectInit = reject;
+        }),
       );
 
       const loadPromise = store.loadModel();
       await new Promise(resolve => setImmediate(resolve));
-      expect(store.state).toBe('loading');
-
-      // Simulate App unmount calling unloadModel() while initLlama is still resolving
-      await store.unloadModel();
-      expect(store.state).toBe('idle');
-
-      resolveInit(mockContext);
+      await store.handleMemoryWarning();
+      rejectInit(new Error('Native initialization failed'));
       await loadPromise;
 
-      expect(mockContext.release).toHaveBeenCalledTimes(1);
-      expect(store.state).toBe('idle');
-      expect(store.isReady).toBe(false);
+      await store.loadModel();
+      expect(initLlama).toHaveBeenCalledTimes(2);
+      expect(store.isReady).toBe(true);
     });
 
     it('aborts generation before native completion if stopGeneration runs during chat formatting', async () => {
