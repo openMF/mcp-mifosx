@@ -116,6 +116,13 @@ impl FineractAdapter {
         Self::handle_response(res).await
     }
 
+    /// Adapter pointed at `base_url` with the default tenant, without reading the
+    /// environment. Used by tests that run the tools against a local stub server.
+    #[cfg(test)]
+    pub fn with_base_url(base_url: &str) -> Self {
+        Self { base_url: base_url.to_string(), tenant_id: "default".to_string(), client: Client::new() }
+    }
+
     #[allow(dead_code)]
     pub async fn execute_delete(&self, endpoint: &str) -> Result<Value> {
         tracing::info!("Executing DELETE: {}/{}", self.base_url, endpoint);
