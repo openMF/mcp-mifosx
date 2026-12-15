@@ -230,8 +230,8 @@ public class MifosXServer {
             @ToolArg(description = "Locale (e.g. en)",required = false) String locale) throws JsonProcessingException {
         FamilyMember familyMember = new FamilyMember();
 
-        familyMember.setIsDependent(isDependent.equalsIgnoreCase("dependent") ||
-                isDependent.equalsIgnoreCase("is dependent") ? "true" : "false");
+        // isDependent is optional. Calling equalsIgnoreCase on a missing value crashes the tool.
+        familyMember.setIsDependent(FamilyMemberFlags.dependent(isDependent));
 
         familyMember.setRelationshipId(Optional.ofNullable(getCodeValueId(familyMember
                 .getRelationshipCodeValueId(), relationship)).orElse(familyMember.getDefaultRelationshipId()));
