@@ -1,0 +1,74 @@
+name: Java CI
+
+on:
+  push:
+    branches: ['main']
+    paths:
+      - 'java/**'
+      - 'plugin/**'
+      - 'agentic-banking-flowable/**'
+      - 'agentic-banking-openfn/**'
+      - 'agentic-banking-temporal/**'
+      - 'agentic-gateway/**'
+      - 'agentic-loan-doc-classifier/**'
+      - 'contract/**'
+      - '.github/workflows/java-ci.yml'
+  pull_request:
+    branches: ['main']
+    paths:
+      - 'java/**'
+      - 'plugin/**'
+      - 'agentic-banking-flowable/**'
+      - 'agentic-banking-openfn/**'
+      - 'agentic-banking-temporal/**'
+      - 'agentic-gateway/**'
+      - 'agentic-loan-doc-classifier/**'
+      - 'contract/**'
+      - '.github/workflows/java-ci.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify:
+    name: ${{ matrix.project }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      # One broken project must not hide the result of the others.
+      fail-fast: false
+      matrix:
+        include:
+          - { project: java/backoffice, java: '21' }
+          - { project: java/userrecommendation, java: '21' }
+          - { project: plugin, java: '25' }
+          - { project: agentic-banking-flowable, java: '25' }
+          - { project: agentic-banking-openfn, java: '21' }
+          - { project: agentic-banking-temporal, java: '25' }
+          - { project: agentic-gateway, java: '21' }
+          - { project: agentic-loan-doc-classifier, java: '21' }
+    defaults:
+      run:
+        working-directory: ${{ matrix.project }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Java
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+          cache: maven
+          cache-dependency-path: ${{ matrix.project }}/pom.xml
+
+      - name: Build and test
+        run: |
+          mvn=mvn
+          if [ -x mvnw ]; then mvn=./mvnw; fi
+          "$mvn" --batch-mode --no-transfer-progress verify
