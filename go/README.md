@@ -156,6 +156,19 @@ All tools are registered in the `tools/` package and are discoverable by any MCP
 | `apply_late_fee` | Apply a penalty charge to a loan |
 | `waive_interest` | Waive interest on a loan |
 
+For `create_loan`, pass `clientId`. For `create_group_loan`, pass `groupId`.
+Both tools require `productId`, `principal` and `submittedOnDate`. The optional
+`expectedDisbursementDate` defaults to `submittedOnDate`. The defaults for
+`dateFormat` and `locale` are `yyyy-MM-dd` and `en`.
+
+Each call reads the borrower's Fineract loan template for the selected product.
+It uses the product's term, repayment schedule, fixed rate, interest calculation,
+amortization and processing strategy code. Existing callers can still supply
+schedule and interest method fields. If they differ from the template, the tool
+returns an error before submitting the application. The deprecated
+`transactionProcessingStrategyId` is accepted but never sent to Fineract.
+Missing terms and floating-rate products also stop submission.
+
 ### 💰 Savings (10 tools)
 
 | Tool | Description |
