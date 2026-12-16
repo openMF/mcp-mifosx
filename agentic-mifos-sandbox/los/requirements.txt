@@ -1,3 +1,6 @@
 fastapi==0.142.2
 uvicorn==0.54.0
 pg8000==1.31.5
+# FastAPI's own dependency, pinned: opentelemetry-api 1.46.0 (2026-12-04) changed
+# get_logger(), and FastAPI 0.142.2's telemetry fails on every request with it
+opentelemetry-api==1.45.3

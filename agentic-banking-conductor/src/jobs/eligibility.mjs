@@ -86,7 +86,10 @@ async function lookUpApplicant(state, { fineract }) {
 //        progress: paused with the first failure's reason code (not_eligible)
 //   7. A case the rules cannot judge: paused, needs_review, for a person
 //   Otherwise: on to documents (advance)
-// The reason note names every failure. The entry replies with the result once
+// The reason note names every failure. The move carries the opportunity as the
+// rules read it (`compared`): if an edit or another run changed it meanwhile,
+// the LOS refuses the move (409), nothing moves, and the reply is `changed`,
+// for the officer to ask again. The entry replies with the result once
 // the workflow has finished, as Lightning's after_completion webhook does.
 async function decideEligibility(state, { los, log }) {
   if (state.result) return state.result;
@@ -103,8 +106,21 @@ async function decideEligibility(state, { los, log }) {
     missing: [],
     ...extra,
   });
-  const move = async (stage, reason_code, reason_note) =>
-    (await los.post(`/opportunities/${opportunity.id}/stage`, { stage, reason_code, reason_note })).data;
+  // The opportunity as the rules read it: the LOS refuses the move (409) if any of it changed since
+  const compared = Object.fromEntries(["stage", "national_id", "full_name", "phone", "requested_amount",
+    "currency", "term_months", "productive_use"].map((key) => [key, opportunity[key] ?? null]));
+  const move = async (stage, reason_code, reason_note) => {
+    try {
+      return { moved: (await los.post(`/opportunities/${opportunity.id}/stage`, { stage, reason_code, reason_note, compared })).data };
+    } catch (e) {
+      if (e.statusCode !== 409) throw e;
+      // Changed while the rules ran (an edit, or another run moved it): nothing moves
+      const now = (await los.get(`/opportunities/${opportunity.id}`)).data;
+      const detail = (e.body && e.body.detail) || e.message;
+      log("eligibility", now.external_id, "changed");
+      return { changed: reply(now, "changed", { reasons: [{ code: "changed", detail }] }) };
+    }
+  };
 
   // 0. Eligibility follows the first contact
   if (opportunity.stage !== "qualifying") return reply(opportunity, "not_qualifying");
@@ -150,13 +166,15 @@ async function decideEligibility(state, { los, log }) {
 
   const reasons = [...failed, ...review];
   if (!reasons.length) {
-    const moved = await move("documents");
+    const { moved, changed } = await move("documents");
+    if (changed) return changed;
     log("eligibility", moved.external_id, "advance");
     return reply(moved, "advance");
   }
   const decision = failed.length ? "not_eligible" : "needs_review";
   const note = reasons.map((r) => r.detail).join("; ");
-  const paused = await move("paused", reasons[0].code, note.length > 1000 ? `${note.slice(0, 997)}...` : note);
+  const { moved: paused, changed } = await move("paused", reasons[0].code, note.length > 1000 ? `${note.slice(0, 997)}...` : note);
+  if (changed) return changed;
   log("eligibility", paused.external_id, decision, reasons.map((r) => r.code).join(","));
   return reply(paused, decision, { reasons });
 }
