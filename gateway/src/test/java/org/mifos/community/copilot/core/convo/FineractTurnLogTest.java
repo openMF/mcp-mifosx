@@ -224,37 +224,28 @@ class FineractTurnLogTest {
                 .containsExactly("first", "second");
     }
 
-    /** A full queue must not let a later turn overtake earlier ones, or a decision beat its card. */
+    /** The officer's stream closes only after this call, so it must not wait for a place. */
     @Test
-    void aTurnThatFindsTheQueueFullWaitsItsTurnRatherThanJumpingIt() throws Exception {
-        java.util.concurrent.ThreadPoolExecutor filer = new java.util.concurrent.ThreadPoolExecutor(1, 1, 0,
-                java.util.concurrent.TimeUnit.SECONDS, new java.util.concurrent.ArrayBlockingQueue<>(1),
-                FineractTurnLog::waitForRoom);
+    void aTurnThatFindsTheQueueFullIsRefusedAtOnceAndTheQueuedOnesKeepTheirOrder() throws Exception {
+        java.util.concurrent.ThreadPoolExecutor filer = FineractTurnLog.filer(1);
+        FineractTurnLog log = new FineractTurnLog(baseUrl, "/fineract-provider/api/v1", "copilot_conversation",
+                "m", "p", filer);
         java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
-        List<String> order = java.util.Collections.synchronizedList(new ArrayList<>());
-        filer.execute(() -> {
-            await(release);
-            order.add("card");
-        });
-        filer.execute(() -> order.add("second"));
-        Thread caller = new Thread(() -> filer.execute(() -> order.add("decision")));
-        caller.start();
-        caller.join(300);
-        assertThat(caller.isAlive()).as("the overflowing turn waits for room").isTrue();
+        filer.execute(() -> await(release));
+        log.record(officer, turn("", "queued"));
+
+        org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(2),
+                () -> assertThatThrownBy(() -> log.record(officer, turn("", "no room")))
+                        .isInstanceOf(java.util.concurrent.RejectedExecutionException.class));
 
         release.countDown();
-        caller.join(5_000);
-        filer.shutdown();
-        assertThat(filer.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
-
-        assertThat(order).containsExactly("card", "second", "decision");
+        log.close();
+        assertThat(rows).singleElement().satisfies((row) -> assertThat(row).contains("queued"));
     }
 
     @Test
     void aTurnRecordedAfterShutdownIsRefusedRatherThanQueuedForNobody() {
-        java.util.concurrent.ThreadPoolExecutor filer = new java.util.concurrent.ThreadPoolExecutor(1, 1, 0,
-                java.util.concurrent.TimeUnit.SECONDS, new java.util.concurrent.ArrayBlockingQueue<>(1),
-                FineractTurnLog::waitForRoom);
+        java.util.concurrent.ThreadPoolExecutor filer = FineractTurnLog.filer(1);
         filer.shutdown();
 
         assertThatThrownBy(() -> filer.execute(() -> { }))

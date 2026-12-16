@@ -197,6 +197,33 @@ class AgentLoopTest {
         }
     }
 
+    /** The officer can answer the moment the card arrives, before the turn that showed it has ended. */
+    @Test
+    void aCardIsFiledBeforeADecisionTakenTheMomentItArrives() {
+        llm.enqueue(new LlmResult("", List.of(new LlmToolCall("c1", "write_tool", Map.of("loanId", 42)))));
+        llm.enqueue(new LlmResult("All done.", List.of()));
+        AgentLoop loop = filingLoop();
+        EventSink confirmsAtOnce = new EventSink() {
+            @Override
+            public void emit(StreamEvent event) {
+                if ("action_card".equals(event.name())) {
+                    loop.resume(String.valueOf(event.data().get("card_id")), true, Map.of(), officer,
+                            new RecordingSink());
+                }
+            }
+
+            @Override
+            public boolean isCancelled() {
+                return false;
+            }
+        };
+
+        loop.runTurn(null, "approve loan 42", Map.of(), officer, confirmsAtOnce);
+
+        assertThat(filed).extracting(TurnLog.Turn::prompt)
+                .containsExactly("approve loan 42", "Confirmed: Approve Weekly Loan for Aisha Bello");
+    }
+
     @Test
     void aStoppedTurnIsFiledWithOnlyWhatReachedTheScreen() {
         LlmClient talksOn = (messages, tools, onToken, onReasoning, cancelled) -> {

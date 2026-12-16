@@ -73,11 +73,12 @@ public final class AgentLoop {
         String conversationId = conversations.resolve(fingerprint, requestedConversationId);
         settleAbandonedCalls(conversationId, context, fingerprint);
         conversations.append(fingerprint, conversationId, Map.of("role", "user", "content", userMessage));
-        Transcript transcript = new Transcript(sink, false);
+        Transcript transcript = new Transcript(sink, false, (turn) ->
+                file(context, conversationId, userMessage, turn, clientIdOf(screenContext)));
         try {
             drive(conversationId, screenContext, context, transcript);
         } finally {
-            file(context, conversationId, userMessage, transcript, clientIdOf(screenContext));
+            transcript.file();
         }
     }
 
@@ -161,13 +162,13 @@ public final class AgentLoop {
         PendingApproval approval = taken.get();
         // Kept past Stop: the write runs once confirmed whether or not anyone is still watching,
         // and a record that says "Confirmed" must also say what came of it.
-        Transcript transcript = new Transcript(sink, true);
+        // The decision is what the officer put in, so it stands where a typed question would.
+        Transcript transcript = new Transcript(sink, true, (turn) -> file(context, approval.conversationId(),
+                (approved ? "Confirmed: " : "Declined: ") + approval.humanSummary(), turn, null));
         try {
             decide(approval, approved, screenContext, context, transcript);
         } finally {
-            // The decision is what the officer put in, so it stands where a typed question would.
-            file(context, approval.conversationId(),
-                    (approved ? "Confirmed: " : "Declined: ") + approval.humanSummary(), transcript, null);
+            transcript.file();
         }
     }
 
@@ -835,6 +836,8 @@ public final class AgentLoop {
 
         private final EventSink sink;
         private final boolean keptAfterStop;
+        private final java.util.function.Consumer<Transcript> filing;
+        private boolean filed;
         private final StringBuilder reasoning = new StringBuilder();
         private final StringBuilder response = new StringBuilder();
 
@@ -842,19 +845,32 @@ public final class AgentLoop {
          * @param keptAfterStop whether events after Stop still go on the record. They do not reach
          *                      the screen, so a question's record ends at Stop; a decision's must
          *                      not, because the write it confirmed goes ahead regardless.
+         * @param filing        files this turn
          */
-        private Transcript(EventSink sink, boolean keptAfterStop) {
+        private Transcript(EventSink sink, boolean keptAfterStop,
+                java.util.function.Consumer<Transcript> filing) {
             this.sink = sink;
             this.keptAfterStop = keptAfterStop;
+            this.filing = filing;
+        }
+
+        /** Files the turn, once. */
+        private void file() {
+            if (!filed) {
+                filed = true;
+                filing.accept(this);
+            }
         }
 
         @Override
         public void emit(StreamEvent event) {
-            boolean shown = !sink.isCancelled();
-            sink.emit(event);
-            if (!shown && !keptAfterStop) {
-                return;
+            if (!sink.isCancelled() || keptAfterStop) {
+                keep(event);
             }
+            sink.emit(event);
+        }
+
+        private void keep(StreamEvent event) {
             Map<String, Object> data = event.data();
             switch (event.name()) {
                 case "token" -> response.append(text(data.get("delta")));
@@ -865,7 +881,14 @@ public final class AgentLoop {
                         paragraph(reasoning, "");
                     }
                 }
-                case "action_card" -> card(data);
+                case "action_card" -> {
+                    card(data);
+                    if (data.get("human_summary") != null) {
+                        // A card to confirm ends the turn. It is filed before the officer gets it,
+                        // so a decision on it can never be filed first.
+                        file();
+                    }
+                }
                 case "error" -> paragraph(response, text(data.get("message")));
                 default -> {
                     // Steps, suggestions and done carry nothing a reader of the record needs.

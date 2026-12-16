@@ -27,7 +27,6 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
@@ -69,8 +68,8 @@ public final class FineractTurnLog implements TurnLog, AutoCloseable {
     private static final Duration TIMEOUT = Duration.ofSeconds(15);
 
     /**
-     * Turns waiting to be filed. Past this many, the next turn waits for a free place rather than
-     * being dropped, held in an unbounded backlog, or filed out of order on its own thread.
+     * Turns waiting to be filed. Past this many, Fineract has not kept up for a long time, and the
+     * next turn is refused and logged. Waiting for a place would hold the officer's stream open.
      */
     private static final int QUEUE = 1_000;
 
@@ -101,29 +100,16 @@ public final class FineractTurnLog implements TurnLog, AutoCloseable {
      * @param provider        the provider that model runs on
      */
     public FineractTurnLog(String fineractBaseUrl, String apiPath, String datatable, String model, String provider) {
-        this(fineractBaseUrl, apiPath, datatable, model, provider, new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS,
-                new ArrayBlockingQueue<>(QUEUE), (task) -> {
-                    Thread thread = new Thread(task, "copilot-turn-filer");
-                    thread.setDaemon(true);
-                    return thread;
-                }, FineractTurnLog::waitForRoom));
+        this(fineractBaseUrl, apiPath, datatable, model, provider, filer(QUEUE));
     }
 
-    /**
-     * A full queue makes the turn wait for room behind the ones already queued, so every turn is
-     * still filed by the one worker, in order. Running it on the caller's thread instead would let
-     * it overtake them, and a decision could reach Fineract before the card it decides.
-     */
-    static void waitForRoom(Runnable filing, ThreadPoolExecutor filer) {
-        if (filer.isShutdown()) {
-            throw new RejectedExecutionException("Turn filing has stopped");
-        }
-        try {
-            filer.getQueue().put(filing);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RejectedExecutionException("Interrupted while waiting to file a turn", e);
-        }
+    /** One thread, so turns are filed in order, with room for {@code queue} turns behind it. */
+    static ThreadPoolExecutor filer(int queue) {
+        return new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(queue), (task) -> {
+            Thread thread = new Thread(task, "copilot-turn-filer");
+            thread.setDaemon(true);
+            return thread;
+        });
     }
 
     /** As above, filing on {@code filer}; tests pass one that runs each filing at once. */
