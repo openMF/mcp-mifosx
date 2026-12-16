@@ -402,10 +402,11 @@ class Races(demo.Demo):
                 when = "at once"
                 runs = self.together([partial(self.workflow, "registration", body) for _ in range(2)])
             else:
-                # The second once the first has created the client: it then finds the client and goes
-                # on to the document, the loan and the note, which the first is writing too. A round
-                # counts as staggered only when the second was sent before the first answered: a run
-                # answers once it has ended, so the two then overlapped.
+                # The second once the first has created the client, while the first still writes the
+                # document, the loan and the note: one run registers at a time, so the second must
+                # write none of them twice (it answers in_progress). A round counts as staggered only
+                # when the second was sent before the first answered: a run answers once it has
+                # ended, so the two then overlapped.
                 with ThreadPoolExecutor(2) as pool:
                     first, started = pool.submit(self.timed_workflow, "registration", body), time.monotonic()
                     while not first.done() and not self.fineract_find(f"/clients/external-id/{curp}"):
@@ -490,9 +491,10 @@ class Races(demo.Demo):
         return Verdict("PASS", f"{landed}, refused each time")
 
     def registration_twice_vs_discard(self) -> Verdict:
-        """Two registrations at once, and the officer's discard as soon as the first answers. That one has
-        usually lost the race in Fineract while the other still writes there: the discard must be refused
-        until the other records the registration. The replies are registration-twice's to judge."""
+        """Two registrations at once, and the officer's discard as soon as the first answers. That one is
+        usually the run turned away (in_progress) while the other still writes to Fineract: the discard
+        must be refused until the other records the registration. The replies are registration-twice's
+        to judge."""
         stranded, held, unjudged, other = 0, 0, 0, []
         for r in range(1, ROUNDS + 1):
             opportunity_id, curp, external_id, document_id = self.qualified("twice-discard")
