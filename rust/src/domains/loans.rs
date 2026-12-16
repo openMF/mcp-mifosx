@@ -6,7 +6,7 @@
 use crate::adapter::FineractAdapter;
 use rmcp::schemars;
 use rmcp::{ErrorData as McpError, model::{CallToolResult, ContentBlock}};
-use serde_json::json;
+use serde_json::{json, Map, Value};
 use chrono::Local;
 
 pub fn to_result(val: serde_json::Value) -> Result<CallToolResult, McpError> { Ok(CallToolResult::success(vec![ContentBlock::text(serde_json::to_string_pretty(&val).unwrap_or_default())])) }
@@ -18,7 +18,11 @@ pub struct LoanIdReq { pub loan_id: i64 }
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 pub struct ClientIdReq { pub client_id: i64 }
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
-pub struct CreateLoanReq { pub client_id: i64, pub amount_exactly_from_user_prompt: f64, pub months: i32, pub product_id: Option<i64> }
+pub struct CreateLoanReq {
+    pub client_id: i64, pub amount_exactly_from_user_prompt: f64, pub months: i32,
+    /// The loan product (see list_loan_products). It sets the interest rate and the other terms. Ask the user if unknown.
+    pub product_id: Option<i64>
+}
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 pub struct UpdateLoanReq { 
     pub loan_id: i64, 
@@ -27,7 +31,11 @@ pub struct UpdateLoanReq {
     pub product_id: Option<i64> 
 }
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
-pub struct CreateGroupLoanReq { pub group_id: i64, pub amount_exactly_from_user_prompt: f64, pub months: i32, pub product_id: Option<i64> }
+pub struct CreateGroupLoanReq {
+    pub group_id: i64, pub amount_exactly_from_user_prompt: f64, pub months: i32,
+    /// The loan product (see list_loan_products). It sets the interest rate and the other terms. Ask the user if unknown.
+    pub product_id: Option<i64>
+}
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 pub struct ApproveLoanReq { pub loan_id: i64, pub amount_exactly_from_user_prompt: Option<f64> }
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -67,30 +75,49 @@ pub async fn get_overdue_loans(adapter: &FineractAdapter, req: ClientIdReq) -> R
     to_result(res)
 }
 
-pub async fn create_loan(adapter: &FineractAdapter, req: CreateLoanReq) -> Result<CallToolResult, McpError> {
-    let payload = json!({
-        "clientId": req.client_id, "productId": req.product_id.unwrap_or(1),
-        "principal": req.amount_exactly_from_user_prompt.to_string(), "loanTermFrequency": req.months, "loanTermFrequencyType": 2,
-        "numberOfRepayments": req.months, "repaymentEvery": 1, "repaymentFrequencyType": 2,
-        "interestRatePerPeriod": 5.0, "amortizationType": 1, "interestType": 0, "interestCalculationPeriodType": 1,
-        "transactionProcessingStrategyCode": "mifos-standard-strategy", "expectedDisbursementDate": today(),
-        "submittedOnDate": today(), "locale": "en", "dateFormat": "dd MMMM yyyy", "loanType": "individual"
+/// The terms of a loan product, read from Fineract's loan template.
+///
+/// The product sets the price of a loan. Fineract accepts any other rate when the product has no
+/// limits, so a rate written into this file would end up on the loan without anyone noticing.
+async fn product_terms(adapter: &FineractAdapter, borrower: &str, product_id: i64) -> Result<Map<String, Value>, McpError> {
+    let template = adapter.execute_get(&format!("loans/template?{borrower}&productId={product_id}"), None).await.map_err(to_err)?;
+    let mut terms = Map::new();
+    for name in ["interestRatePerPeriod", "interestType", "amortizationType", "interestCalculationPeriodType", "transactionProcessingStrategyCode"] {
+        let value = template.get(name).map(|v| v.get("id").unwrap_or(v)).filter(|v| !v.is_null())
+            .ok_or_else(|| McpError::internal_error(format!("Loan product {product_id} has no {name}, so nothing was created or changed."), None))?;
+        terms.insert(name.to_string(), value.clone());
+    }
+    Ok(terms)
+}
+
+/// A new loan with the terms of its product. Without a product nothing is created: product ids are
+/// different in every tenant, so the caller gets the list to choose from.
+async fn create(adapter: &FineractAdapter, kind: &str, borrower_key: &str, borrower_id: i64, amount: f64, months: i32, product_id: Option<i64>) -> Result<CallToolResult, McpError> {
+    let Some(product_id) = product_id else {
+        let products = adapter.execute_get("loanproducts", None).await.map_err(to_err)?;
+        let names: Vec<String> = products.as_array().into_iter().flatten()
+            .map(|p| format!("{} (ID: {})", p["name"].as_str().unwrap_or("Unknown"), p["id"])).collect();
+        return Err(McpError::invalid_params(format!("product_id is required, nothing was created. Ask the user which loan product to use: {}", names.join(", ")), None));
+    };
+    let terms = product_terms(adapter, &format!("templateType={kind}&{borrower_key}={borrower_id}"), product_id).await?;
+    let mut payload = json!({
+        "productId": product_id, "principal": amount.to_string(), "loanTermFrequency": months, "loanTermFrequencyType": 2,
+        "numberOfRepayments": months, "repaymentEvery": 1, "repaymentFrequencyType": 2,
+        "expectedDisbursementDate": today(), "submittedOnDate": today(),
+        "locale": "en", "dateFormat": "dd MMMM yyyy", "loanType": kind
     });
+    payload[borrower_key] = json!(borrower_id);
+    payload.as_object_mut().unwrap().extend(terms);
     let res = adapter.execute_post("loans", &payload).await.map_err(to_err)?;
     to_result(res)
 }
 
+pub async fn create_loan(adapter: &FineractAdapter, req: CreateLoanReq) -> Result<CallToolResult, McpError> {
+    create(adapter, "individual", "clientId", req.client_id, req.amount_exactly_from_user_prompt, req.months, req.product_id).await
+}
+
 pub async fn create_group_loan(adapter: &FineractAdapter, req: CreateGroupLoanReq) -> Result<CallToolResult, McpError> {
-    let payload = json!({
-        "groupId": req.group_id, "productId": req.product_id.unwrap_or(1),
-        "principal": req.amount_exactly_from_user_prompt.to_string(), "loanTermFrequency": req.months, "loanTermFrequencyType": 2,
-        "numberOfRepayments": req.months, "repaymentEvery": 1, "repaymentFrequencyType": 2,
-        "interestRatePerPeriod": 5.0, "amortizationType": 1, "interestType": 0, "interestCalculationPeriodType": 1,
-        "transactionProcessingStrategyCode": "mifos-standard-strategy", "expectedDisbursementDate": today(),
-        "submittedOnDate": today(), "locale": "en", "dateFormat": "dd MMMM yyyy", "loanType": "group"
-    });
-    let res = adapter.execute_post("loans", &payload).await.map_err(to_err)?;
-    to_result(res)
+    create(adapter, "group", "groupId", req.group_id, req.amount_exactly_from_user_prompt, req.months, req.product_id).await
 }
 
 pub async fn update_loan(adapter: &FineractAdapter, req: UpdateLoanReq) -> Result<CallToolResult, McpError> {
@@ -98,9 +125,8 @@ pub async fn update_loan(adapter: &FineractAdapter, req: UpdateLoanReq) -> Resul
     let current = adapter.execute_get(&format!("loans/{}", req.loan_id), None).await.map_err(to_err)?;
     
     // Detect if the product is changing to avoid mixing configurations
-    let current_pid = current.get("productId").and_then(|v| v.as_i64())
-        .or_else(|| current.get("product").and_then(|p| p.get("id")).and_then(|id| id.as_i64()))
-        .unwrap_or(1);
+    let current_pid = current.get("loanProductId").and_then(|v| v.as_i64())
+        .ok_or_else(|| McpError::internal_error(format!("Fineract did not say which product loan {} has, so nothing was changed.", req.loan_id), None))?;
     let target_pid = req.product_id.unwrap_or(current_pid);
     let is_switching_product = target_pid != current_pid;
 
@@ -113,7 +139,7 @@ pub async fn update_loan(adapter: &FineractAdapter, req: UpdateLoanReq) -> Resul
     };
 
     // 2. Prepare payload with existing mandatory fields as baseline
-    // If switching product, we use create_loan defaults instead of old baseline state
+    // If switching product, the terms of the new product are laid over it below
     let mut payload = json!({
         "productId": target_pid,
         "principal": current.get("principal").and_then(|v| v.as_f64()).unwrap_or(0.0).to_string(),
@@ -124,15 +150,24 @@ pub async fn update_loan(adapter: &FineractAdapter, req: UpdateLoanReq) -> Resul
         "numberOfRepayments": current.get("numberOfRepayments").and_then(|v| v.as_i64()).unwrap_or(1),
         "repaymentEvery": if is_switching_product { 1 } else { current.get("repaymentEvery").and_then(|v| v.as_i64()).unwrap_or(1) },
         "repaymentFrequencyType": if is_switching_product { 2 } else { current.get("repaymentFrequencyType").and_then(|v| v.get("id")).and_then(|v| v.as_i64()).unwrap_or(2) },
-        "interestRatePerPeriod": if is_switching_product { 5.0 } else { current.get("interestRatePerPeriod").and_then(|v| v.as_f64()).unwrap_or(5.0) },
-        "amortizationType": if is_switching_product { 1 } else { current.get("amortizationType").and_then(|v| v.get("id")).and_then(|v| v.as_i64()).unwrap_or(1) },
-        "interestType": if is_switching_product { 0 } else { current.get("interestType").and_then(|v| v.get("id")).and_then(|v| v.as_i64()).unwrap_or(0) },
-        "interestCalculationPeriodType": if is_switching_product { 1 } else { current.get("interestCalculationPeriodType").and_then(|v| v.get("id")).and_then(|v| v.as_i64()).unwrap_or(1) },
-        "transactionProcessingStrategyCode": if is_switching_product { "mifos-standard-strategy" } else { current.get("transactionProcessingStrategyCode").and_then(|v| v.as_str()).unwrap_or("mifos-standard-strategy") },
+        "interestRatePerPeriod": current.get("interestRatePerPeriod").and_then(|v| v.as_f64()),
+        "amortizationType": current.get("amortizationType").and_then(|v| v.get("id")).and_then(|v| v.as_i64()).unwrap_or(1),
+        "interestType": current.get("interestType").and_then(|v| v.get("id")).and_then(|v| v.as_i64()).unwrap_or(0),
+        "interestCalculationPeriodType": current.get("interestCalculationPeriodType").and_then(|v| v.get("id")).and_then(|v| v.as_i64()).unwrap_or(1),
+        "transactionProcessingStrategyCode": current.get("transactionProcessingStrategyCode").and_then(|v| v.as_str()).unwrap_or("mifos-standard-strategy"),
         "loanType": current.get("loanType").and_then(|v| v.get("value")).and_then(|v| v.as_str()).map(|s| s.to_lowercase()).unwrap_or_else(|| "individual".to_string()),
         "locale": "en",
         "dateFormat": "dd MMMM yyyy"
     });
+
+    if is_switching_product {
+        let borrower = match (current.get("clientId").and_then(|v| v.as_i64()), current.get("group").and_then(|g| g.get("id")).and_then(|v| v.as_i64())) {
+            (Some(client), _) => format!("templateType=individual&clientId={client}"),
+            (None, Some(group)) => format!("templateType=group&groupId={group}"),
+            (None, None) => return Err(McpError::internal_error("The loan has no client or group, so its product can't be changed.".to_string(), None)),
+        };
+        payload.as_object_mut().unwrap().extend(product_terms(adapter, &borrower, target_pid).await?);
+    }
 
     // Only set dates if they exist to avoid mutating historical audit data
     if let Some(d) = fmt_date("expectedDisbursementDate") { payload["expectedDisbursementDate"] = json!(d); }
