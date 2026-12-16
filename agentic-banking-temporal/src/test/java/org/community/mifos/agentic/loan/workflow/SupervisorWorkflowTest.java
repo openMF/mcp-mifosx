@@ -16,6 +16,7 @@ import org.community.mifos.agentic.loan.model.LoanApplication;
 import org.community.mifos.agentic.loan.model.LoanDecision;
 import io.temporal.client.WorkflowClient;
 import io.temporal.client.WorkflowOptions;
+import io.temporal.client.WorkflowStub;
 import io.temporal.testing.TestWorkflowEnvironment;
 import io.temporal.testing.TestWorkflowExtension;
 import io.temporal.worker.Worker;
@@ -31,6 +32,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.withSettings;
 
 /**
  * Unit / integration style test using Temporal TestWorkflowEnvironment.
@@ -48,9 +50,9 @@ class SupervisorWorkflowTest {
     @Test
     void fullHappyPathApprove(TestWorkflowEnvironment testEnv, Worker worker, WorkflowClient client) {
         // Mock activities
-        LoanActivities loanActs = mock(LoanActivities.class);
-        OllamaAgentActivities ollamaActs = mock(OllamaAgentActivities.class);
-        FineractActivities fineractActs = mock(FineractActivities.class);
+        LoanActivities loanActs = mock(LoanActivities.class, withSettings().withoutAnnotations());
+        OllamaAgentActivities ollamaActs = mock(OllamaAgentActivities.class, withSettings().withoutAnnotations());
+        FineractActivities fineractActs = mock(FineractActivities.class, withSettings().withoutAnnotations());
 
         when(loanActs.fetchBankAccount(anyString())).thenReturn(Map.of(
                 "monthlyIncome", 6000, "monthlyExpenses", 2500, "balance", 20000));
@@ -103,7 +105,7 @@ class SupervisorWorkflowTest {
         workflow.humanReview("APPROVE", "Looks good");
 
         // Wait for completion
-        LoanDecision finalResult = workflow.getFinalResult();
+        LoanDecision finalResult = WorkflowStub.fromTyped(workflow).getResult(LoanDecision.class);
         assertEquals("APPROVED", finalResult.getFinalStatus());
         assertNotNull(finalResult.getFineractLoan());
         assertEquals(12345L, ((Number) finalResult.getFineractLoan().get("loanId")).longValue());
@@ -111,9 +113,9 @@ class SupervisorWorkflowTest {
 
     @Test
     void creditFallbackPath(TestWorkflowEnvironment testEnv, Worker worker, WorkflowClient client) {
-        LoanActivities loanActs = mock(LoanActivities.class);
-        OllamaAgentActivities ollamaActs = mock(OllamaAgentActivities.class);
-        FineractActivities fineractActs = mock(FineractActivities.class);
+        LoanActivities loanActs = mock(LoanActivities.class, withSettings().withoutAnnotations());
+        OllamaAgentActivities ollamaActs = mock(OllamaAgentActivities.class, withSettings().withoutAnnotations());
+        FineractActivities fineractActs = mock(FineractActivities.class, withSettings().withoutAnnotations());
 
         when(loanActs.fetchBankAccount(anyString())).thenReturn(Map.of("monthlyIncome", 4000, "monthlyExpenses", 2000));
         // CIBIL fails → Experian succeeds
@@ -155,7 +157,7 @@ class SupervisorWorkflowTest {
         testEnv.sleep(java.time.Duration.ofSeconds(1));
 
         workflow.humanReview("APPROVE", null);
-        LoanDecision result = workflow.getFinalResult();
+        LoanDecision result = WorkflowStub.fromTyped(workflow).getResult(LoanDecision.class);
         assertEquals("APPROVED", result.getFinalStatus());
     }
 }
