@@ -65,48 +65,50 @@ type capturedPost struct {
 	payload  map[string]any
 }
 
-var contractScenarios = []contractScenario{
-	{
-		name:       "close_client",
-		tool:       "close_client",
-		operation:  "client.close",
-		args:       map[string]any{"clientId": 5, "closureDate": "2026-12-14", "closureReasonId": 41, "dateFormat": "yyyy-MM-dd", "locale": "en"},
-		tenantArgs: map[string]string{"closureReasonId": "closureReasonId"},
-	},
-	{
-		name:       "deposit_savings",
-		tool:       "deposit_savings",
-		operation:  "savings.deposit",
-		args:       map[string]any{"savingsId": 8, "transactionAmount": 50, "paymentTypeId": 2, "transactionDate": "2026-12-14", "dateFormat": "yyyy-MM-dd", "locale": "en"},
-		tenantArgs: map[string]string{"paymentTypeId": "paymentTypeId"},
-	},
-	{
-		name:       "withdraw_savings",
-		tool:       "withdraw_savings",
-		operation:  "savings.withdrawal",
-		args:       map[string]any{"savingsId": 8, "transactionAmount": 20, "paymentTypeId": 2, "transactionDate": "2026-12-14", "dateFormat": "yyyy-MM-dd", "locale": "en"},
-		tenantArgs: map[string]string{"paymentTypeId": "paymentTypeId"},
-	},
-	{
-		name:      "make_loan_repayment",
-		tool:      "make_loan_repayment",
-		operation: "loan.repayment",
-		args:      map[string]any{"loanId": 3, "transactionAmount": 100},
-	},
-	{
-		name:       "apply_late_fee",
-		tool:       "apply_late_fee",
-		operation:  "loan.add_charge",
-		args:       map[string]any{"loanId": 3, "chargeId": 5, "amount": 15, "dueDate": "2026-12-14", "dateFormat": "yyyy-MM-dd", "locale": "en"},
-		tenantArgs: map[string]string{"chargeId": "chargeId"},
-	},
-	{
-		name:       "apply_savings_charge",
-		tool:       "apply_savings_charge",
-		operation:  "savings.add_charge",
-		args:       map[string]any{"savingsId": 8, "chargeId": 7, "amount": 15, "dueDate": "2026-12-14", "dateFormat": "yyyy-MM-dd", "locale": "en"},
-		tenantArgs: map[string]string{"chargeId": "chargeId"},
-	},
+func contractScenarios() []contractScenario {
+	return []contractScenario{
+		{
+			name:       "close_client",
+			tool:       "close_client",
+			operation:  "client.close",
+			args:       map[string]any{"clientId": 5, "closureDate": "2026-12-14", "closureReasonId": 41, "dateFormat": "yyyy-MM-dd", "locale": "en"},
+			tenantArgs: map[string]string{"closureReasonId": "closureReasonId"},
+		},
+		{
+			name:       "deposit_savings",
+			tool:       "deposit_savings",
+			operation:  "savings.deposit",
+			args:       map[string]any{"savingsId": 8, "transactionAmount": 50, "paymentTypeId": 2, "transactionDate": "2026-12-14", "dateFormat": "yyyy-MM-dd", "locale": "en"},
+			tenantArgs: map[string]string{"paymentTypeId": "paymentTypeId"},
+		},
+		{
+			name:       "withdraw_savings",
+			tool:       "withdraw_savings",
+			operation:  "savings.withdrawal",
+			args:       map[string]any{"savingsId": 8, "transactionAmount": 20, "paymentTypeId": 2, "transactionDate": "2026-12-14", "dateFormat": "yyyy-MM-dd", "locale": "en"},
+			tenantArgs: map[string]string{"paymentTypeId": "paymentTypeId"},
+		},
+		{
+			name:      "make_loan_repayment",
+			tool:      "make_loan_repayment",
+			operation: "loan.repayment",
+			args:      map[string]any{"loanId": 3, "transactionAmount": 100},
+		},
+		{
+			name:       "apply_late_fee",
+			tool:       "apply_late_fee",
+			operation:  "loan.add_charge",
+			args:       map[string]any{"loanId": 3, "chargeId": 5, "amount": 15, "dueDate": "2026-12-14", "dateFormat": "yyyy-MM-dd", "locale": "en"},
+			tenantArgs: map[string]string{"chargeId": "chargeId"},
+		},
+		{
+			name:       "apply_savings_charge",
+			tool:       "apply_savings_charge",
+			operation:  "savings.add_charge",
+			args:       map[string]any{"savingsId": 8, "chargeId": 7, "amount": 15, "dueDate": "2026-12-14", "dateFormat": "yyyy-MM-dd", "locale": "en"},
+			tenantArgs: map[string]string{"chargeId": "chargeId"},
+		},
+	}
 }
 
 type knownBug struct {
@@ -114,31 +116,33 @@ type knownBug struct {
 	violations []string
 }
 
-var missingPaymentType = knownBug{
-	reason: "deposit_savings and withdraw_savings do not accept or send required paymentTypeId",
-	violations: []string{
-		"paymentTypeId: required by Fineract, not sent",
-		"paymentTypeId: selected tenant id 2 was omitted from payload",
-	},
-}
-
 // knownContractBugs tracks contract violations in Go tools that are not fixed on main yet.
 // Keyed by "test/scenario". Only the listed violations are exempt: any other violation fails,
 // and so does fixing a tool, until its entry is removed.
-var knownContractBugs = map[string]knownBug{
-	"contract/deposit_savings":      missingPaymentType,
-	"contract/withdraw_savings":     missingPaymentType,
-	"defaults/close_client":         {reason: "registry does not reject missing required closureReasonId before POST", violations: []string{"closureReasonId: required by Fineract, not sent"}},
-	"defaults/deposit_savings":      {reason: missingPaymentType.reason, violations: []string{"paymentTypeId: required by Fineract, not sent"}},
-	"defaults/withdraw_savings":     {reason: missingPaymentType.reason, violations: []string{"paymentTypeId: required by Fineract, not sent"}},
-	"defaults/apply_late_fee":       {reason: "registry does not reject missing required chargeId before POST", violations: []string{"chargeId: required by Fineract, not sent"}},
-	"defaults/apply_savings_charge": {reason: "registry does not reject missing required chargeId before POST", violations: []string{"chargeId: required by Fineract, not sent"}},
+func knownContractBugs() map[string]knownBug {
+	missingPaymentType := knownBug{
+		reason: "deposit_savings and withdraw_savings do not accept or send required paymentTypeId",
+		violations: []string{
+			"paymentTypeId: required by Fineract, not sent",
+			"paymentTypeId: selected tenant id 2 was omitted from payload",
+		},
+	}
+
+	return map[string]knownBug{
+		"contract/deposit_savings":      missingPaymentType,
+		"contract/withdraw_savings":     missingPaymentType,
+		"defaults/close_client":         {reason: "registry does not reject missing required closureReasonId before POST", violations: []string{"closureReasonId: required by Fineract, not sent"}},
+		"defaults/deposit_savings":      {reason: missingPaymentType.reason, violations: []string{"paymentTypeId: required by Fineract, not sent"}},
+		"defaults/withdraw_savings":     {reason: missingPaymentType.reason, violations: []string{"paymentTypeId: required by Fineract, not sent"}},
+		"defaults/apply_late_fee":       {reason: "registry does not reject missing required chargeId before POST", violations: []string{"chargeId: required by Fineract, not sent"}},
+		"defaults/apply_savings_charge": {reason: "registry does not reject missing required chargeId before POST", violations: []string{"chargeId: required by Fineract, not sent"}},
+	}
 }
 
 // checkViolations fails the test unless problems are exactly what is expected for key.
-func checkViolations(t *testing.T, key string, problems []string) {
+func checkViolations(t *testing.T, bugs map[string]knownBug, key string, problems []string) {
 	t.Helper()
-	bug, known := knownContractBugs[key]
+	bug, known := bugs[key]
 	if !known {
 		if len(problems) > 0 {
 			t.Fatalf("contract violations: %s", strings.Join(problems, "; "))
@@ -365,7 +369,11 @@ func callContractScenario(t *testing.T, sc contractScenario, withTenantIDs bool)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer local.Close()
+	defer func() {
+		if err := local.Close(); err != nil {
+			t.Errorf("close MCP client: %v", err)
+		}
+	}()
 
 	var init mcp.InitializeRequest
 	init.Params.ProtocolVersion = mcp.LATEST_PROTOCOL_VERSION
@@ -397,7 +405,7 @@ func callContractScenario(t *testing.T, sc contractScenario, withTenantIDs bool)
 
 func TestPayloadMeetsWriteContract(t *testing.T) {
 	contract := loadWriteContract(t)
-	for _, sc := range contractScenarios {
+	for _, sc := range contractScenarios() {
 		t.Run(sc.name, func(t *testing.T) {
 			op, ok := contract.Operations[sc.operation]
 			if !ok {
@@ -409,14 +417,14 @@ func TestPayloadMeetsWriteContract(t *testing.T) {
 				t.Fatalf("expected 1 POST, got %d (result: %+v)", len(posts), res)
 			}
 			problems := contractViolations(op, posts[0].endpoint, posts[0].payload, chosen)
-			checkViolations(t, "contract/"+sc.name, problems)
+			checkViolations(t, knownContractBugs(), "contract/"+sc.name, problems)
 		})
 	}
 }
 
 func TestTenantIDsNeverDefaulted(t *testing.T) {
 	contract := loadWriteContract(t)
-	for _, sc := range contractScenarios {
+	for _, sc := range contractScenarios() {
 		if len(sc.tenantArgs) == 0 {
 			continue
 		}
@@ -435,7 +443,7 @@ func TestTenantIDsNeverDefaulted(t *testing.T) {
 			} else {
 				problems = contractViolations(op, posts[0].endpoint, posts[0].payload, map[string]any{})
 			}
-			checkViolations(t, "defaults/"+sc.name, problems)
+			checkViolations(t, knownContractBugs(), "defaults/"+sc.name, problems)
 		})
 	}
 }
