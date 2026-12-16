@@ -116,14 +116,20 @@ def get_loan_history(loan_id: int):
 
 @tool
 def get_overdue_loans(client_id: int):
-    """Answers: 'Show me all overdue loans for this client' or 'Which loans are in arrears?'"""
+    """Answers: 'Show me all overdue loans for this client' or 'Which loans are in arrears?'
+
+    Returns an error if the loan collection is missing or invalid.
+    """
     logger.info(f"[Tool] Fetching overdue loans for Client #{client_id}...")
     response = fineract_client.execute_get(f"loans?clientId={client_id}&loanStatus=300&inArrears=true&associations=repaymentSchedule")
-    if "error" in response:
+    if isinstance(response, dict) and "error" in response:
         return response
-    loans = response.get("pageItems", response) if isinstance(response, dict) else response
+    loans = response.get("pageItems") if isinstance(response, dict) else response
+    if not isinstance(loans, list):
+        return {"error": "Invalid loan response from Fineract: expected a loan list."}
+
     overdue = []
-    for loan in (loans if isinstance(loans, list) else []):
+    for loan in loans:
         summary = loan.get("summary", {})
         if summary.get("totalOverdue", 0) > 0 or loan.get("inArrears", False):
             overdue.append({
