@@ -116,9 +116,6 @@ type knownBug struct {
 	violations []string
 }
 
-// knownContractBugs tracks contract violations in Go tools that are not fixed on main yet.
-// Keyed by "test/scenario". Only the listed violations are exempt: any other violation fails,
-// and so does fixing a tool, until its entry is removed.
 func knownContractBugs() map[string]knownBug {
 	missingPaymentType := knownBug{
 		reason: "deposit_savings and withdraw_savings do not accept or send required paymentTypeId",
@@ -139,7 +136,6 @@ func knownContractBugs() map[string]knownBug {
 	}
 }
 
-// checkViolations fails the test unless problems are exactly what is expected for key.
 func checkViolations(t *testing.T, bugs map[string]knownBug, key string, problems []string) {
 	t.Helper()
 	bug, known := bugs[key]
@@ -412,7 +408,6 @@ func TestPayloadMeetsWriteContract(t *testing.T) {
 				t.Fatalf("operation %q missing from write_contract.json", sc.operation)
 			}
 			posts, chosen, res := callContractScenario(t, sc, true)
-			// The request count is never exempt, even for known bugs.
 			if len(posts) != 1 {
 				t.Fatalf("expected 1 POST, got %d (result: %+v)", len(posts), res)
 			}
@@ -431,7 +426,6 @@ func TestTenantIDsNeverDefaulted(t *testing.T) {
 		t.Run(sc.name, func(t *testing.T) {
 			op := contract.Operations[sc.operation]
 			posts, _, res := callContractScenario(t, sc, false)
-			// The request count is never exempt, even for known bugs.
 			if len(posts) > 1 {
 				t.Fatalf("expected at most 1 POST, got %d", len(posts))
 			}
