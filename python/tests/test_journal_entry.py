@@ -9,8 +9,10 @@ import asyncio
 import inspect
 from typing import Any, Dict
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
+import requests
 from fastapi.testclient import TestClient
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
@@ -23,6 +25,29 @@ from tools.mcp_adapter import fineract_client
 
 CREDITS = [{"glAccountId": 1, "amount": 100}]
 DEBITS = [{"glAccountId": 2, "amount": 100}]
+
+
+@pytest.mark.parametrize("transaction_id", ["LDGR+A", "LDGR&A", "LDGR#A", "LDGR%2BA"])
+def test_journal_lookup_preserves_reserved_transaction_id_characters(
+    transaction_id: str,
+) -> None:
+    response = requests.Response()
+    response.status_code = 200
+    response._content = b'{"totalFilteredRecords": 1, "pageItems": [{"id": 42}]}'
+
+    with patch.object(fineract_client, "base_url", "https://example.test/api/v1"), patch(
+        "requests.sessions.Session.send", return_value=response
+    ) as send:
+        result = accounting.get_journal_entries.func(account_id=5, transaction_id=transaction_id)
+
+    send.assert_called_once()
+    request = send.call_args.args[0]
+    url = urlsplit(request.url)
+    assert request.method == "GET"
+    assert url.path == "/api/v1/journalentries"
+    assert url.fragment == ""
+    assert parse_qs(url.query) == {"glAccountId": ["5"], "transactionId": [transaction_id]}
+    assert result == {"totalFilteredRecords": 1, "pageItems": [{"id": 42}]}
 
 
 def test_mcp_list_journal_entries_forwards_optional_pagination() -> None:
