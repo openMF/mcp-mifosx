@@ -181,10 +181,15 @@ public final class FineractTurnLog implements TurnLog, AutoCloseable {
     }
 
     private int post(CallContext context, Turn turn, Officer officer) throws IOException, InterruptedException {
-        return http.send(request(context, "/datatables/" + datatable + "/" + officer.officeId())
-                .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofByteArray(row(turn, officer.userId())))
-                .build(), HttpResponse.BodyHandlers.discarding()).statusCode();
+        HttpResponse<Void> response = FineractRestToolExecutor.sendWithin(http,
+                request(context, "/datatables/" + datatable + "/" + officer.officeId())
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofByteArray(row(turn, officer.userId())))
+                        .build(),
+                HttpResponse.BodyHandlers.discarding(), TIMEOUT);
+        // A redirect can turn the POST into a GET. Its 200 would say nothing about the row.
+        return "POST".equals(response.request().method()) ? response.statusCode()
+                : response.previousResponse().map(HttpResponse::statusCode).orElse(302);
     }
 
     /** The row to send, shortened if what Fineract stores of it would not fit the audit record. */

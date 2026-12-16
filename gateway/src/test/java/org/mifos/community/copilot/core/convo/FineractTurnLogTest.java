@@ -59,6 +59,7 @@ class FineractTurnLogTest {
     private int signInStatus = 200;
     private int rowStatus = 200;
     private int officeId = 4;
+    private String redirectRowsTo;
 
     private final CallContext officer = new CallContext("Basic "
             + Base64.getEncoder().encodeToString("priya:secret".getBytes(StandardCharsets.UTF_8)),
@@ -105,6 +106,12 @@ class FineractTurnLogTest {
             // Fineract answers 404 for an office the officer cannot reach.
             status = path.endsWith("/" + officeId) ? rowStatus : 404;
             answer = "{\"officeId\":4,\"resourceId\":1}";
+        }
+        if (redirectRowsTo != null && !path.endsWith("/authentication")) {
+            exchange.getResponseHeaders().add("Location", redirectRowsTo);
+            exchange.sendResponseHeaders(302, -1);
+            exchange.close();
+            return;
         }
         byte[] bytes = answer.getBytes(StandardCharsets.UTF_8);
         exchange.sendResponseHeaders(status, bytes.length);
@@ -260,10 +267,7 @@ class FineractTurnLogTest {
         }
     }
 
-    /** A warning says a turn is missing from the record and never what the turn said. */
-    @Test
-    void aWarningNeverCarriesWhatTheTurnSaid() {
-        rowStatus = 500;
+    private static List<String> warningsWhile(Runnable filing) {
         List<String> logged = new ArrayList<>();
         java.util.logging.Logger jul = java.util.logging.Logger.getLogger(FineractTurnLog.class.getName());
         java.util.logging.Handler capture = new java.util.logging.Handler() {
@@ -283,11 +287,20 @@ class FineractTurnLogTest {
         };
         jul.addHandler(capture);
         try {
-            log().record(officer, new TurnLog.Turn("conv-1", "secret-question-7731", "secret-notes", "secret-answer",
-                    9L));
+            filing.run();
         } finally {
             jul.removeHandler(capture);
         }
+        return logged;
+    }
+
+    /** A warning says a turn is missing from the record and never what the turn said. */
+    @Test
+    void aWarningNeverCarriesWhatTheTurnSaid() {
+        rowStatus = 500;
+
+        List<String> logged = warningsWhile(() -> log().record(officer,
+                new TurnLog.Turn("conv-1", "secret-question-7731", "secret-notes", "secret-answer", 9L)));
 
         assertThat(logged).singleElement().satisfies((line) -> {
             assertThat(line).contains("corr-1", "500");
@@ -318,6 +331,38 @@ class FineractTurnLogTest {
 
         assertThatCode(() -> log().record(officer, turn("", "one"))).doesNotThrowAnyException();
         assertThat(rows).hasSize(1);
+    }
+
+    /** The one filing thread must get free again, or no later turn is filed until a restart. */
+    @Test
+    void anAnswerThatStallsAfterItsHeadersIsGivenUpOn() {
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        server.createContext("/stalled", (exchange) -> {
+            exchange.sendResponseHeaders(200, 10); // Ten bytes promised, none sent.
+            await(release);
+            exchange.close();
+        });
+        java.net.http.HttpRequest request = java.net.http.HttpRequest
+                .newBuilder(java.net.URI.create(baseUrl + "/stalled")).timeout(java.time.Duration.ofMillis(300)).build();
+
+        org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(5),
+                () -> assertThatThrownBy(() -> org.mifos.community.copilot.core.tools.FineractRestToolExecutor
+                        .sendWithin(java.net.http.HttpClient.newHttpClient(), request,
+                                java.net.http.HttpResponse.BodyHandlers.discarding(), java.time.Duration.ofMillis(300)))
+                        .isInstanceOf(java.net.http.HttpTimeoutException.class));
+        release.countDown();
+    }
+
+    @Test
+    void aRedirectToAPageIsNotTakenForASavedRow() {
+        server.createContext("/status", (exchange) -> {
+            exchange.sendResponseHeaders(200, -1);
+            exchange.close();
+        });
+        redirectRowsTo = "/status";
+        List<String> warnings = warningsWhile(() -> log().record(officer, turn("", "one")));
+
+        assertThat(warnings).singleElement().asString().contains("Fineract answered 302");
     }
 
     @Test

@@ -415,7 +415,7 @@ public final class FineractRestToolExecutor implements ToolExecutor {
         ObjectNode credentials = mapper.createObjectNode()
                 .put("username", decoded.substring(0, split))
                 .put("password", decoded.substring(split + 1));
-        HttpResponse<String> response = http.send(
+        HttpResponse<String> response = sendWithin(http,
                 HttpRequest.newBuilder(URI.create(apiRoot + "/authentication"))
                         .timeout(Duration.ofSeconds(15))
                         .header("Content-Type", "application/json")
@@ -424,11 +424,30 @@ public final class FineractRestToolExecutor implements ToolExecutor {
                         .header("X-Correlation-Id", context.correlationId())
                         .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(credentials)))
                         .build(),
-                HttpResponse.BodyHandlers.ofString());
+                HttpResponse.BodyHandlers.ofString(), Duration.ofSeconds(15));
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
             return java.util.Optional.empty();
         }
         return java.util.Optional.of(mapper.readTree(response.body()));
+    }
+
+    /**
+     * Sends a request and gives up after {@code limit}, the body included. A request's own timeout
+     * stops counting once the headers are in, so an answer that stalls after them would hold the
+     * caller for good.
+     */
+    public static <T> HttpResponse<T> sendWithin(HttpClient http, HttpRequest request,
+            HttpResponse.BodyHandler<T> handler, Duration limit) throws IOException, InterruptedException {
+        java.util.concurrent.CompletableFuture<HttpResponse<T>> answer = http.sendAsync(request, handler);
+        try {
+            return answer.get(limit.toMillis(), java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (java.util.concurrent.TimeoutException e) {
+            throw new java.net.http.HttpTimeoutException("no complete answer within " + limit);
+        } catch (java.util.concurrent.ExecutionException e) {
+            throw e.getCause() instanceof IOException cause ? cause : new IOException(e.getCause());
+        } finally {
+            answer.cancel(true); // Frees the connection when we stopped waiting; does nothing otherwise.
+        }
     }
 
     /**

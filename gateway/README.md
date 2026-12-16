@@ -155,11 +155,13 @@ answer to the officer's credential. The audit's maker is the authoritative recor
 the `user_id` column is what lets the web app find an officer's own conversations again.
 
 Turns are filed on a background thread in the order they finished, so the officer's answer is
-not held up by Fineract, and a card is always filed before the decision on it. A turn is filed
-however it ended, including one cut short by an error. A decision is filed with its outcome even
+not held up by Fineract, and a card is filed before the decision on it. When a card could not be
+filed, the decision can still be on the record without it. A turn is filed however it ended,
+including one cut short by an error. A decision is filed with its outcome even
 if the officer pressed Stop straight after confirming, because the write goes ahead regardless.
 
-Register the datatable once per tenant, as an administrator:
+Register the datatable once per tenant, as an administrator. If `COPILOT_HISTORY_DATATABLE` is set
+to another name, use that name here and in the permissions below:
 
 ```http
 POST /fineract-provider/api/v1/datatables
@@ -207,10 +209,11 @@ What to expect:
 - **Until the datatable exists, or for an officer without the grant**, the officer still gets
   their answer and the gateway logs `Copilot turn was not filed in Fineract` with the correlation
   id and Fineract's status. It never logs what the turn said.
-- **Each turn is tried once.** If Fineract is down, or the gateway is killed while turns are still
-  waiting, those turns are not on the record. The same goes for a new turn when 1,000 are already
-  waiting. The officer still gets their answer. Keeping a turn to file later would mean storing
-  the officer's password with it.
+- **Each turn is tried once**, and a second time only when the officer has moved to another office.
+  If Fineract is down, or the gateway is killed while turns are still waiting, those turns are not
+  on the record. The same goes for a new turn when 1,000 are already waiting. The officer still
+  gets their answer. Keeping a turn to file later would mean storing the officer's password with
+  it.
 - **Very long turns are shortened to fit.** Fineract keeps each audit entry in a `TEXT` column,
   which holds 65,535 bytes on MySQL and MariaDB and refuses anything longer. The reasoning is
   shortened first, then the answer, each ending in `[shortened to fit the audit record]`.
