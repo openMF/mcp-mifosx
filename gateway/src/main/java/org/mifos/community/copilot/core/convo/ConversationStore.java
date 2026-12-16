@@ -20,8 +20,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * Retains up to {@link #MAX_MESSAGES} OpenAI-style messages per conversation,
  * keeping assistant tool calls and their results together at the eviction boundary.
  *
- * <p>Durable multi-device history is a later increment (ADR-001 cut list); the web-app keeps its
- * own localStorage copy meanwhile.
+ * <p>This is what the model reads, and it does not survive a restart. The durable record of each
+ * turn, which people read, is filed through {@link TurnLog}.
  */
 public final class ConversationStore {
 

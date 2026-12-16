@@ -370,50 +370,83 @@ public final class FineractRestToolExecutor implements ToolExecutor {
     /**
      * The office this officer belongs to, as Fineract itself reports it.
      *
-     * <p>Fineract answers a sign-in with the user's own office, which is the only place that
-     * knows it. Reaching it needs the password, and the password is already in the header this
-     * gateway forwards to Fineract on every call, so nothing new is being trusted or held. It
-     * is never logged and never leaves this method.
-     *
      * <p>Empty when the credential is not Basic, or the sign-in did not answer. The caller
      * falls back to the reachable set, and refuses rather than guessing if that is ambiguous.
      */
     private java.util.Optional<String> readHomeOffice(CallContext context) {
-        String header = context.authorizationHeader();
-        if (header == null || !header.regionMatches(true, 0, "Basic ", 0, 6)) {
-            return java.util.Optional.empty();
-        }
         try {
-            String decoded = new String(java.util.Base64.getDecoder().decode(header.substring(6).trim()),
-                    StandardCharsets.UTF_8);
-            int split = decoded.indexOf(':');
-            if (split < 0) {
-                return java.util.Optional.empty();
-            }
-            ObjectNode credentials = mapper.createObjectNode()
-                    .put("username", decoded.substring(0, split))
-                    .put("password", decoded.substring(split + 1));
-            HttpResponse<String> response = http.send(
-                    HttpRequest.newBuilder(URI.create(url("/authentication")))
-                            .timeout(Duration.ofSeconds(15))
-                            .header("Content-Type", "application/json")
-                            .header("Accept", "application/json")
-                            .header("Fineract-Platform-TenantId", context.tenantId())
-                            .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(credentials)))
-                            .build(),
-                    HttpResponse.BodyHandlers.ofString());
-            if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                return java.util.Optional.empty();
-            }
-            JsonNode body = mapper.readTree(response.body());
-            return body.hasNonNull("officeId")
-                    ? java.util.Optional.of(body.get("officeId").asText())
-                    : java.util.Optional.empty();
+            return signIn(http, mapper, url(""), context)
+                    .filter((body) -> body.hasNonNull("officeId"))
+                    .map((body) -> body.get("officeId").asText());
         } catch (IOException | InterruptedException | RuntimeException e) {
             if (e instanceof InterruptedException) {
                 Thread.currentThread().interrupt();
             }
             return java.util.Optional.empty(); // Fall back to the reachable set.
+        }
+    }
+
+    /**
+     * Fineract's answer to signing in with the officer's own credential, or empty when the
+     * credential is not Basic or the sign-in was refused.
+     *
+     * <p>Fineract answers a sign-in with the user's id and office, which is the only place that
+     * knows them. Reaching it needs the password, and the password is already in the header this
+     * gateway forwards to Fineract on every call, so nothing new is being trusted or held. It
+     * is never logged and never leaves this method.
+     */
+    public static java.util.Optional<JsonNode> signIn(HttpClient http, ObjectMapper mapper, String apiRoot,
+            CallContext context) throws IOException, InterruptedException {
+        String header = context.authorizationHeader();
+        if (header == null || !header.regionMatches(true, 0, "Basic ", 0, 6)) {
+            return java.util.Optional.empty();
+        }
+        String decoded;
+        try {
+            decoded = new String(java.util.Base64.getDecoder().decode(header.substring(6).trim()),
+                    StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            return java.util.Optional.empty();
+        }
+        int split = decoded.indexOf(':');
+        if (split < 0) {
+            return java.util.Optional.empty();
+        }
+        ObjectNode credentials = mapper.createObjectNode()
+                .put("username", decoded.substring(0, split))
+                .put("password", decoded.substring(split + 1));
+        HttpResponse<String> response = sendWithin(http,
+                HttpRequest.newBuilder(URI.create(apiRoot + "/authentication"))
+                        .timeout(Duration.ofSeconds(15))
+                        .header("Content-Type", "application/json")
+                        .header("Accept", "application/json")
+                        .header("Fineract-Platform-TenantId", context.tenantId())
+                        .header("X-Correlation-Id", context.correlationId())
+                        .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(credentials)))
+                        .build(),
+                HttpResponse.BodyHandlers.ofString(), Duration.ofSeconds(15));
+        if (response.statusCode() < 200 || response.statusCode() >= 300) {
+            return java.util.Optional.empty();
+        }
+        return java.util.Optional.of(mapper.readTree(response.body()));
+    }
+
+    /**
+     * Sends a request and gives up after {@code limit}, the body included. A request's own timeout
+     * stops counting once the headers are in, so an answer that stalls after them would hold the
+     * caller for good.
+     */
+    public static <T> HttpResponse<T> sendWithin(HttpClient http, HttpRequest request,
+            HttpResponse.BodyHandler<T> handler, Duration limit) throws IOException, InterruptedException {
+        java.util.concurrent.CompletableFuture<HttpResponse<T>> answer = http.sendAsync(request, handler);
+        try {
+            return answer.get(limit.toMillis(), java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (java.util.concurrent.TimeoutException e) {
+            throw new java.net.http.HttpTimeoutException("no complete answer within " + limit);
+        } catch (java.util.concurrent.ExecutionException e) {
+            throw e.getCause() instanceof IOException cause ? cause : new IOException(e.getCause());
+        } finally {
+            answer.cancel(true); // Frees the connection when we stopped waiting; does nothing otherwise.
         }
     }
 

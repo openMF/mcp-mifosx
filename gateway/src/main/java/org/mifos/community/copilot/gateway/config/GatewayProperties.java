@@ -16,7 +16,7 @@ import java.util.List;
  * the Fineract-plugin phase will read it from Fineract's third-party service tables instead.
  */
 @ConfigurationProperties(prefix = "copilot")
-public record GatewayProperties(Llm llm, Fineract fineract, Cors cors, Approval approval) {
+public record GatewayProperties(Llm llm, Fineract fineract, Cors cors, Approval approval, History history) {
 
     public record Llm(String provider, String baseUrl, String apiKey, String model, String dataResidency) {}
 
@@ -41,4 +41,7 @@ public record GatewayProperties(Llm llm, Fineract fineract, Cors cors, Approval 
     public record Cors(List<String> allowedOrigins) {}
 
     public record Approval(long ttlSeconds) {}
+
+    /** The Fineract datatable each finished turn is filed in. */
+    public record History(String datatable) {}
 }

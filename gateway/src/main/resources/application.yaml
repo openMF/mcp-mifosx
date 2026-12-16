@@ -25,6 +25,10 @@ copilot:
     allowed-origins: ${COPILOT_ALLOWED_ORIGINS:http://localhost:4200}
   approval:
     ttl-seconds: ${COPILOT_APPROVAL_TTL_SECONDS:300}
+  history:
+    # The Fineract datatable each finished turn is filed in, as the officer, so it is on the
+    # audit record and comes back after they sign out. Set up once per tenant (see README).
+    datatable: ${COPILOT_HISTORY_DATATABLE:copilot_conversation}
 
 logging:
   level:
