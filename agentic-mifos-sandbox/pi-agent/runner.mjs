@@ -158,7 +158,8 @@ function record(line, result, calls) {
     return;
   }
   if (event.type === "tool_execution_start") {
-    calls.set(event.toolCallId, { tool: toolName(event.toolName), arguments: event.args ?? {}, is_error: false });
+    // A started call is not successful evidence until its completion arrives.
+    calls.set(event.toolCallId, { tool: toolName(event.toolName), arguments: event.args ?? {}, is_error: true });
   } else if (event.type === "tool_execution_end") {
     const call = calls.get(event.toolCallId) ?? { tool: toolName(event.toolName), arguments: {} };
     calls.set(event.toolCallId, { ...call, is_error: event.isError === true });

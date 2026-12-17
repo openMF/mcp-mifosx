@@ -72,6 +72,18 @@ test("answers with the final message and the tool calls", async () => {
   assert.ok(body.duration_ms >= 0);
 });
 
+test("does not report an unfinished tool call as successful", async () => {
+  const res = await run({ input: "incomplete-tool" });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.deepEqual(body.tool_calls, [
+    { tool: "search_clients", arguments: { nameQuery: "Ana" }, is_error: false },
+    { tool: "get_client", arguments: { clientId: 7 }, is_error: true },
+    { tool: "get_client_accts", arguments: { clientId: 7 }, is_error: true },
+  ]);
+  assert.equal(JSON.parse(body.output).stdin, "incomplete-tool");
+});
+
 test("reports an agent that fails without answering", async () => {
   const res = await run({ input: "crash" });
   assert.equal(res.status, 502);
