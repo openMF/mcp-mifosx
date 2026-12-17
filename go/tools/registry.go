@@ -33,6 +33,8 @@ type BaseToolDef struct {
 	Method      string
 	EndpointURL string
 	Params      []ToolParam
+	// prepareBody can resolve server-side defaults before the write.
+	prepareBody func(*adapter.FineractClient, map[string]any) error
 	Handler     func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error)
 }
 
@@ -148,6 +150,12 @@ func (r *Registry) registerTools(defs []BaseToolDef) {
 				}
 				if _, ok := body["locale"]; !ok {
 					body["locale"] = "en"
+				}
+			}
+
+			if d.prepareBody != nil {
+				if err := d.prepareBody(r.Fineract, body); err != nil {
+					return mcp.NewToolResultError(err.Error()), nil
 				}
 			}
 
