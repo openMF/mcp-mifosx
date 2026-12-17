@@ -78,6 +78,16 @@ test("reports an agent that fails without answering", async () => {
   assert.match((await res.json()).error, /crashed/);
 });
 
+for (const input of ["failed-empty", "failed-whitespace"]) {
+  test(`rejects stale intermediate output after ${input}`, async () => {
+    const res = await run({ input });
+    const body = await res.json();
+    assert.equal(res.status, 502, JSON.stringify(body));
+    assert.match(body.error, /final turn failed/);
+    assert.equal(body.output, undefined);
+  });
+}
+
 test("stops an agent that runs over its time, and keeps the next case waiting", async () => {
   const slow = run({ input: "sleep", timeout_seconds: 2 });
   // Queued behind the slow case, with less time than it takes: refused as busy.

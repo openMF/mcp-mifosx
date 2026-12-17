@@ -167,7 +167,7 @@ function record(line, result, calls) {
       .filter((block) => block.type === "text")
       .map((block) => block.text)
       .join("");
-    if (text.trim()) result.output = text;
+    result.output = text.trim() ? text : "";
     result.model = event.message.model ?? result.model;
     result.stop_reason = event.message.stopReason ?? result.stop_reason;
   }

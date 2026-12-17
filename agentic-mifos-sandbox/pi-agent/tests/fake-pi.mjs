@@ -4,6 +4,7 @@
 //
 // Stands in for entrypoint.sh in the runner tests. Reads the case from stdin
 // and acts on it: "sleep" never answers, "crash" exits 1 without output,
+// "failed-empty" and "failed-whitespace" fail after an intermediate answer,
 // anything else answers with one tool call and its arguments and stdin echoed.
 import { readFileSync } from "node:fs";
 
@@ -15,8 +16,17 @@ if (input.includes("sleep")) {
 } else if (input.includes("crash")) {
   process.stderr.write("fake pi: crashed\n");
   process.exit(1);
+} else if (input === "failed-empty" || input === "failed-whitespace") {
+  emit({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "Checking now" }], stopReason: "toolUse" } });
+  emit({
+    type: "message_end",
+    message: { role: "assistant", content: input === "failed-empty" ? [] : [{ type: "text", text: " \n\t" }], stopReason: "error" },
+  });
+  process.stderr.write("fake pi: final turn failed\n");
+  process.exitCode = 1;
 } else {
   emit({ type: "session", version: 3 });
+  emit({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "Checking now" }], stopReason: "toolUse" } });
   emit({ type: "tool_execution_start", toolCallId: "c1", toolName: "mcp__fineract__search_clients", args: { nameQuery: "Ana" } });
   emit({ type: "tool_execution_end", toolCallId: "c1", toolName: "mcp__fineract__search_clients", result: { content: [] }, isError: false });
   emit({ type: "tool_execution_start", toolCallId: "c2", toolName: "mcp__fineract__get_client", args: { clientId: 7 } });
@@ -31,4 +41,5 @@ if (input.includes("sleep")) {
       stopReason: "stop",
     },
   });
+  emit({ type: "agent_end", messages: [] });
 }
