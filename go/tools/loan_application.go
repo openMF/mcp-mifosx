@@ -98,7 +98,7 @@ func applyLoanTemplate(body map[string]any, data []byte) error {
 		IsFloatingInterestRate            bool
 	}
 	if err := json.Unmarshal(data, &terms); err != nil {
-		return fmt.Errorf("invalid loan template")
+		return fmt.Errorf("invalid loan template: %w", err)
 	}
 	if float64(terms.ProductID) != body["productId"] {
 		return fmt.Errorf("loan template does not match the requested product")
@@ -109,8 +109,12 @@ func applyLoanTemplate(body map[string]any, data []byte) error {
 	if terms.TermFrequency <= 0 || terms.NumberOfRepayments <= 0 || terms.RepaymentEvery <= 0 {
 		return fmt.Errorf("loan template has no valid repayment schedule")
 	}
-	if rate, err := terms.InterestRatePerPeriod.Float64(); err != nil || rate < 0 {
-		return fmt.Errorf("loan template has no valid interestRatePerPeriod")
+	rate, err := terms.InterestRatePerPeriod.Float64()
+	if err != nil {
+		return fmt.Errorf("invalid loan template interestRatePerPeriod: %w", err)
+	}
+	if rate < 0 {
+		return fmt.Errorf("loan template interestRatePerPeriod must not be negative")
 	}
 	if strings.TrimSpace(terms.TransactionProcessingStrategyCode) == "" {
 		return fmt.Errorf("loan template is missing transactionProcessingStrategyCode")

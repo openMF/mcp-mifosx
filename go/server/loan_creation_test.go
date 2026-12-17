@@ -29,7 +29,11 @@ func loanTestClient(t *testing.T, handler http.HandlerFunc) *client.Client {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = local.Close() })
+	t.Cleanup(func() {
+		if err := local.Close(); err != nil {
+			t.Errorf("close loan test client: %v", err)
+		}
+	})
 	var init mcp.InitializeRequest
 	init.Params.ProtocolVersion = mcp.LATEST_PROTOCOL_VERSION
 	init.Params.ClientInfo = mcp.Implementation{Name: "loan-test", Version: "1"}
@@ -37,6 +41,13 @@ func loanTestClient(t *testing.T, handler http.HandlerFunc) *client.Client {
 		t.Fatal(err)
 	}
 	return local
+}
+
+func writeLoanResponse(t *testing.T, w http.ResponseWriter, r *http.Request, body string) {
+	t.Helper()
+	if _, err := w.Write([]byte(body)); err != nil {
+		t.Errorf("write mock response for %s %s: %v", r.Method, r.URL.Path, err)
+	}
 }
 
 func loanTemplate(field string, value any) string {
@@ -110,7 +121,7 @@ func TestLoanApplicationProductTerms(t *testing.T) {
 						w.WriteHeader(http.StatusBadRequest)
 						return
 					}
-					_, _ = w.Write([]byte(loanTemplate("interestRatePerPeriod", tc.wantRate)))
+					writeLoanResponse(t, w, r, loanTemplate("interestRatePerPeriod", tc.wantRate))
 				case 2:
 					if r.Method != "POST" || r.URL.RequestURI() != "/loans" {
 						t.Errorf("unexpected application request: %s %s", r.Method, r.URL)
@@ -132,7 +143,7 @@ func TestLoanApplicationProductTerms(t *testing.T) {
 					if !reflect.DeepEqual(got, want) {
 						t.Errorf("application = %#v, want %#v", got, want)
 					}
-					_, _ = w.Write([]byte(`{"resourceId":91}`))
+					writeLoanResponse(t, w, r, `{"resourceId":91}`)
 				default:
 					t.Error("unexpected extra request")
 				}
@@ -158,8 +169,10 @@ func TestLoanApplicationErrors(t *testing.T) {
 	}{
 		{"lookup fails", 404, `{}`, 1, "404"},
 		{"wrong product", 200, loanTemplate("productId", 18), 1, "requested product"},
-		{"invalid JSON", 200, `{`, 1, "invalid loan template"},
+		{"invalid JSON", 200, `{`, 1, "invalid loan template: unexpected end of JSON input"},
 		{"missing interest rate", 200, loanTemplate("interestRatePerPeriod", nil), 1, "interestRatePerPeriod"},
+		{"out-of-range interest rate", 200, loanTemplate("interestRatePerPeriod", json.Number("1e999")), 1, "value out of range"},
+		{"negative interest rate", 200, loanTemplate("interestRatePerPeriod", -1), 1, "interestRatePerPeriod must not be negative"},
 		{"missing option ID", 200, loanTemplate("interestType", map[string]int{}), 1, "interestType"},
 		{"empty strategy", 200, loanTemplate("transactionProcessingStrategyCode", " "), 1, "transactionProcessingStrategyCode"},
 		{"empty schedule", 200, loanTemplate("repaymentEvery", 0), 1, "repayment schedule"},
@@ -173,14 +186,14 @@ func TestLoanApplicationErrors(t *testing.T) {
 				w.Header().Set("Content-Type", "application/json")
 				if r.Method == "GET" {
 					w.WriteHeader(tc.status)
-					_, _ = w.Write([]byte(tc.template))
+					writeLoanResponse(t, w, r, tc.template)
 					return
 				}
 				if tc.wantRequests != 2 {
 					t.Errorf("unexpected write: %s %s", r.Method, r.URL)
 				}
 				w.WriteHeader(http.StatusBadRequest)
-				_, _ = w.Write([]byte(`{"developerMessage":"outside product limits"}`))
+				writeLoanResponse(t, w, r, `{"developerMessage":"outside product limits"}`)
 			})
 			result, err := local.CallTool(t.Context(), mcp.CallToolRequest{Params: mcp.CallToolParams{
 				Name: "create_group_loan", Arguments: map[string]any{"groupId": 42, "productId": 17, "principal": 125,
@@ -201,7 +214,7 @@ func TestLoanApplicationLegacyArguments(t *testing.T) {
 			var posts atomic.Int32
 			local := loanTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == "GET" {
-					_, _ = w.Write([]byte(loanTemplate("interestRatePerPeriod", 0)))
+					writeLoanResponse(t, w, r, loanTemplate("interestRatePerPeriod", 0))
 					return
 				}
 				posts.Add(1)
@@ -214,7 +227,7 @@ func TestLoanApplicationLegacyArguments(t *testing.T) {
 					body["expectedDisbursementDate"] != "10 December 2026" || body["dateFormat"] != "dd MMMM yyyy" {
 					t.Errorf("unexpected legacy application: %v", body)
 				}
-				_, _ = w.Write([]byte(`{"resourceId":91}`))
+				writeLoanResponse(t, w, r, `{"resourceId":91}`)
 			})
 			args := map[string]any{
 				tc.owner: 42, "productId": 17, "principal": 125, "submittedOnDate": "10 December 2026",
