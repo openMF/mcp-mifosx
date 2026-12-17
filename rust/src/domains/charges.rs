@@ -63,6 +63,16 @@ pub struct UpdateChargeReq {
     pub active: Option<bool>,
 }
 
+/// Asks which charge to apply, out of the active ones that can be due on a given day.
+pub async fn ask_for_charge(adapter: &FineractAdapter, applies_to: &str) -> McpError {
+    let charges = match adapter.execute_get("charges", None).await {
+        Ok(charges) => charges,
+        Err(err) => return to_err(err),
+    };
+    let fits = |c: &&serde_json::Value| c["active"] == true && c["chargeAppliesTo"]["value"] == applies_to && c["chargeTimeType"]["value"] == "Specified due date";
+    super::ask_for("charge_id", "charge", charges.as_array().into_iter().flatten().filter(fits))
+}
+
 pub async fn retrieve_charge(adapter: &FineractAdapter, req: ChargeIdReq) -> Result<CallToolResult, McpError> {
     let res = adapter.execute_get(&format!("charges/{}", req.charge_id), None).await.map_err(to_err)?;
     to_result(res)

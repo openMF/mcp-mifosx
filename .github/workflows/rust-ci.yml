@@ -5,11 +5,13 @@ on:
     branches: ['main']
     paths:
       - 'rust/**'
+      - 'contract/**'
       - '.github/workflows/rust-ci.yml'
   pull_request:
     branches: ['main']
     paths:
       - 'rust/**'
+      - 'contract/**'
       - '.github/workflows/rust-ci.yml'
 
 env:
@@ -43,6 +45,10 @@ jobs:
 
     - name: Build
       run: cargo build --verbose
+      working-directory: ./rust
+
+    - name: Test
+      run: cargo test --locked
       working-directory: ./rust
 
   docker:

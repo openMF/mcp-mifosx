@@ -23,6 +23,7 @@ pub struct ListGLAccountsReq { pub type_id: Option<i64> }
 pub struct GetJournalEntriesReq { pub account_id: Option<i64>, pub transaction_id: Option<String> }
 
 #[derive(Debug, serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
+#[serde(rename_all(serialize = "camelCase"))]
 pub struct JournalEntryLine {
     pub gl_account_id: i64,
     pub amount: f64,
@@ -32,6 +33,8 @@ pub struct JournalEntryLine {
 pub struct CreateJournalEntryReq { 
     pub office_id: i64, 
     pub date: String, 
+    /// The currency of the entry as a 3-letter code, e.g. USD. Ask the user if unknown.
+    pub currency_code: String,
     pub credits: Vec<JournalEntryLine>, 
     pub debits: Vec<JournalEntryLine>, 
     pub comment: Option<String> 
@@ -55,7 +58,11 @@ pub async fn get_journal_entries(adapter: &FineractAdapter, req: GetJournalEntri
 }
 
 pub async fn create_journal_entry(adapter: &FineractAdapter, req: CreateJournalEntryReq) -> Result<CallToolResult, McpError> {
-    let payload = json!({"officeId": req.office_id, "transactionDate": req.date, "comments": req.comment.unwrap_or_default(), "dateFormat": "dd MMMM yyyy", "locale": "en", "credits": req.credits, "debits": req.debits});
+    let currency_code = req.currency_code.trim();
+    if currency_code.is_empty() {
+        return Err(McpError::invalid_params("currency_code is required, nothing was booked. Ask the user for the currency, e.g. USD.".to_string(), None));
+    }
+    let payload = json!({"officeId": req.office_id, "transactionDate": req.date, "currencyCode": currency_code, "comments": req.comment.unwrap_or_default(), "dateFormat": "dd MMMM yyyy", "locale": "en", "credits": req.credits, "debits": req.debits});
     let res = adapter.execute_post("journalentries", &payload).await.map_err(to_err)?;
     to_result(res)
 }

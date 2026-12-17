@@ -4,6 +4,7 @@
 // file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
 use crate::adapter::FineractAdapter;
+use crate::domains::charges;
 use rmcp::schemars;
 use rmcp::{ErrorData as McpError, model::{CallToolResult, ContentBlock}};
 use serde_json::json;
@@ -82,7 +83,8 @@ pub async fn withdraw_savings(adapter: &FineractAdapter, req: DepositWithdrawReq
 }
 
 pub async fn apply_savings_charge(adapter: &FineractAdapter, req: ApplySavingsChargeReq) -> Result<CallToolResult, McpError> {
-    let payload = json!({"chargeId": req.charge_id.unwrap_or(1), "amount": req.amount_exactly_from_user_prompt, "feeOnMonthDay": today().chars().take(5).collect::<String>(), "dueDate": today(), "dateFormat": "dd MMMM yyyy", "locale": "en"});
+    let Some(charge_id) = req.charge_id else { return Err(charges::ask_for_charge(adapter, "Savings").await) };
+    let payload = json!({"chargeId": charge_id, "amount": req.amount_exactly_from_user_prompt, "dueDate": today(), "dateFormat": "dd MMMM yyyy", "locale": "en"});
     let res = adapter.execute_post(&format!("savingsaccounts/{}/charges", req.account_id), &payload).await.map_err(to_err)?;
     to_result(res)
 }
