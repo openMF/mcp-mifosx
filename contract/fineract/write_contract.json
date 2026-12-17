@@ -125,6 +125,27 @@
                   "submittedOnDate", "loanId", "adjustedDueDate", "recalculateInterest", "endDate", "emi"],
       "required": ["loanId", "rescheduleFromDate", "submittedOnDate", "rescheduleReasonId"],
       "tenant_ids": ["rescheduleReasonId"]
+    },
+    "savings.close": {
+      "method": "POST",
+      "path": "savingsaccounts/{id}",
+      "command": "close",
+      "source": "SavingsAccountTransactionDataValidator.validateClosing (SAVINGS_ACCOUNT_CLOSE_REQUEST_DATA_PARAMETERS)",
+      "allowed": ["locale", "dateFormat", "closedOnDate", "note", "paymentTypeId", "withdrawBalance", "accountNumber",
+                  "checkNumber", "routingCode", "receiptNumber", "bankNumber", "postInterestValidationOnClosure"],
+      "required": ["closedOnDate"],
+      "tenant_ids": ["paymentTypeId"]
+    },
+    "journal_entry.create": {
+      "method": "POST",
+      "path": "journalentries",
+      "source": "JournalEntryCommandFromApiJsonDeserializer (JournalEntryJsonInputParams); JournalEntryCommand.validateForCreate",
+      "allowed": ["officeId", "transactionDate", "comments", "credits", "debits", "locale", "dateFormat", "referenceNumber",
+                  "useAccountingRule", "accountingRule", "amount", "currencyCode", "paymentTypeId", "accountNumber",
+                  "checkNumber", "routingCode", "receiptNumber", "bankNumber", "externalAssetOwner"],
+      "required": ["officeId", "transactionDate", "currencyCode"],
+      "required_in_each": {"credits": ["glAccountId", "amount"], "debits": ["glAccountId", "amount"]},
+      "tenant_ids": ["paymentTypeId", "accountingRule"]
     }
   }
 }

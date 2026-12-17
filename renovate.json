@@ -23,6 +23,13 @@
         "@openfn/language-*"
       ],
       "groupName": "OpenFn adaptors"
+    },
+    {
+      "description": "hf-hub 1.0 is a rewrite, rust/src/embeddings.rs does not compile with it",
+      "matchPackageNames": [
+        "hf-hub"
+      ],
+      "allowedVersions": "<1.0"
     }
   ]
 }
