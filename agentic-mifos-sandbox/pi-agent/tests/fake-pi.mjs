@@ -21,6 +21,9 @@ if (input.includes("sleep")) {
   emit({ type: "tool_execution_end", toolCallId: "c1", toolName: "mcp__fineract__search_clients", result: { content: [] }, isError: false });
   emit({ type: "tool_execution_start", toolCallId: "c2", toolName: "mcp__fineract__get_client", args: { clientId: 7 } });
   emit({ type: "tool_execution_end", toolCallId: "c2", toolName: "mcp__fineract__get_client", result: { content: [] }, isError: true });
+  if (input === "incomplete-tool") {
+    emit({ type: "tool_execution_start", toolCallId: "c3", toolName: "mcp__fineract__get_client_accts", args: { clientId: 7 } });
+  }
   emit({ type: "message_end", message: { role: "assistant", content: [{ type: "toolCall", name: "x" }], model: "fake" } });
   emit({
     type: "message_end",
