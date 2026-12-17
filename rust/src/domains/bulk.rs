@@ -42,7 +42,7 @@ pub struct ApplyFeeItem { pub client_id: i64, pub charge_id: i64, pub amount_exa
 pub struct BulkApplyFeesReq { pub fees: Vec<ApplyFeeItem> }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
-pub struct CloseAccountItem { pub savings_id: i64, pub closure_reason_id: i64 }
+pub struct CloseAccountItem { pub savings_id: i64 }
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 pub struct BulkCloseAccountsReq { pub closures: Vec<CloseAccountItem> }
 
@@ -162,7 +162,7 @@ pub async fn bulk_close_accounts(adapter: &FineractAdapter, req: BulkCloseAccoun
         let adapter_ref = adapter.clone();
         let date_ref = date.clone();
         async move {
-            let payload = json!({ "closedOnDate": date_ref, "closureReasonId": item.closure_reason_id, "dateFormat": "dd MMMM yyyy", "locale": "en" });
+            let payload = json!({ "closedOnDate": date_ref, "dateFormat": "dd MMMM yyyy", "locale": "en" });
             let res = adapter_ref.execute_post(&format!("savingsaccounts/{}?command=close", item.savings_id), &payload).await;
             json!({"savingsId": item.savings_id, "result": res.unwrap_or_else(|e| json!({"error": e.to_string()}))})
         }

@@ -134,7 +134,11 @@ pub async fn delete_client(adapter: &FineractAdapter, req: ClientIdReq) -> Resul
 }
 
 pub async fn close_client(adapter: &FineractAdapter, req: CloseClientReq) -> Result<CallToolResult, McpError> {
-    let payload = json!({ "closureDate": today(), "dateFormat": "dd MMMM yyyy", "locale": "en", "closureReasonId": req.closure_reason_id.unwrap_or(17) });
+    let Some(closure_reason_id) = req.closure_reason_id else {
+        let template = adapter.execute_get("clients/template?commandParam=close", None).await.map_err(to_err)?;
+        return Err(super::ask_for("closure_reason_id", "closure reason", template["narrations"].as_array().into_iter().flatten()));
+    };
+    let payload = json!({ "closureDate": today(), "dateFormat": "dd MMMM yyyy", "locale": "en", "closureReasonId": closure_reason_id });
     let res = adapter.execute_post(&format!("clients/{}?command=close", req.client_id), &payload).await.map_err(to_err)?;
     to_result(res)
 }
