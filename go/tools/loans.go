@@ -23,8 +23,12 @@ func GetLoanToolDefs() []BaseToolDef {
 			Method: "GET", EndpointURL: "loans/%v/schedule", Params: []ToolParam{{Name: "loanId", Type: "number", Required: true, IsPathVar: true}},
 		},
 		{
-			Name: "get_loan_history", Description: "Get loan history",
-			Method: "GET", EndpointURL: "loans/%v/transactions", Params: []ToolParam{{Name: "loanId", Type: "number", Required: true, IsPathVar: true}},
+			Name: "get_loan_history", Description: "Get one page of loan transactions with pagination metadata. Omitted pagination uses Fineract defaults (page 0, size 50).",
+			Method: "GET", EndpointURL: "loans/%v/transactions", Params: []ToolParam{
+				{Name: "loanId", Type: "number", Required: true, IsPathVar: true},
+				{Name: "page", Type: "number", IsQueryVar: true, Description: "Zero-based page index; must be a nonnegative integer."},
+				{Name: "size", Type: "number", IsQueryVar: true, Description: "Transactions per page; must be a positive integer."},
+			},
 		},
 		{
 			Name: "get_overdue_loans", Description: "Get overdue loans for client",
