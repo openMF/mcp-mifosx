@@ -1,14 +1,20 @@
-import {describe, it, expect, beforeEach, jest} from '@jest/globals';
-import {ModelStore} from '../ModelStore';
-import {getDefaultModel, getModelById} from '../../config/ModelRegistry';
+import { describe, it, expect, beforeEach, afterEach, jest } from '@jest/globals';
+import { Platform } from 'react-native';
+import { ModelStore } from '../ModelStore';
+import { getDefaultModel, getModelById } from '../../config/ModelRegistry';
 import RNFS from 'react-native-fs';
-import {initLlama} from '@pocketpalai/llama.rn';
+import { initLlama } from '@pocketpalai/llama.rn';
 import DeviceInfo from 'react-native-device-info';
 
 describe('ModelStore', () => {
   let store: ModelStore;
+  const originalPlatformOs = Platform.OS;
 
   const mockContext = {
+    gpu: true,
+    gpuDevice: 'Qualcomm Adreno 740',
+    reasonNoGPU: '',
+    androidLib: 'rnllama_jni_v8_2_dotprod_i8mm_opencl',
     completion: jest.fn(),
     stopCompletion: jest.fn<() => Promise<void>>().mockResolvedValue(undefined),
     release: jest.fn<() => Promise<void>>().mockResolvedValue(undefined),
@@ -16,10 +22,11 @@ describe('ModelStore', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    Object.defineProperty(Platform, 'OS', { value: originalPlatformOs, configurable: true });
     store = new ModelStore();
     (initLlama as any).mockResolvedValue(mockContext);
     (RNFS.exists as any).mockResolvedValue(true);
-    (RNFS.stat as any).mockResolvedValue({size: getDefaultModel().fileSizeBytes});
+    (RNFS.stat as any).mockResolvedValue({ size: getDefaultModel().fileSizeBytes });
     (RNFS.hash as any).mockResolvedValue(getDefaultModel().sha256);
     (RNFS.mkdir as any).mockResolvedValue(undefined);
     (RNFS.moveFile as any).mockResolvedValue(undefined);
@@ -31,6 +38,10 @@ describe('ModelStore', () => {
     (DeviceInfo.getModel as any).mockResolvedValue('Pixel 8 Pro');
     (DeviceInfo.getSystemVersion as any).mockResolvedValue('14');
     (DeviceInfo.isEmulator as any).mockResolvedValue(false);
+  });
+
+  afterEach(() => {
+    Object.defineProperty(Platform, 'OS', { value: originalPlatformOs, configurable: true });
   });
 
   describe('initial state', () => {
@@ -98,15 +109,15 @@ describe('ModelStore', () => {
       let capturedStateDuringDownload = '';
       let progressCapturedPercent = 0;
 
-      (RNFS.downloadFile as any).mockImplementation(({progress}: any) => {
+      (RNFS.downloadFile as any).mockImplementation(({ progress }: any) => {
         capturedStateDuringDownload = store.state;
         if (progress) {
-          progress({bytesWritten: 2_800_000_000, contentLength: 5_600_000_000});
+          progress({ bytesWritten: 2_800_000_000, contentLength: 5_600_000_000 });
           progressCapturedPercent = store.downloadProgress?.percent ?? 0;
         }
         return {
           jobId: 42,
-          promise: Promise.resolve({statusCode: 200}),
+          promise: Promise.resolve({ statusCode: 200 }),
         };
       });
 
@@ -129,7 +140,7 @@ describe('ModelStore', () => {
 
       (RNFS.downloadFile as any).mockReturnValue({
         jobId: 10,
-        promise: Promise.resolve({statusCode: 500}),
+        promise: Promise.resolve({ statusCode: 500 }),
       });
 
       await store.downloadModel();
@@ -151,7 +162,7 @@ describe('ModelStore', () => {
       (RNFS.hash as any).mockResolvedValueOnce('b'.repeat(64));
       (RNFS.downloadFile as any).mockReturnValue({
         jobId: 11,
-        promise: Promise.resolve({statusCode: 200, bytesWritten: 5_600_000_000}),
+        promise: Promise.resolve({ statusCode: 200, bytesWritten: 5_600_000_000 }),
       });
 
       await store.downloadModel(modelWithHash);
@@ -165,11 +176,11 @@ describe('ModelStore', () => {
       await store.profileAndGate();
       (RNFS.exists as any).mockResolvedValue(true);
       (RNFS.stat as any)
-        .mockResolvedValueOnce({size: 0}) // existing file is empty/corrupt
-        .mockResolvedValue({size: 5_600_000_000}); // downloaded .part file is valid
+        .mockResolvedValueOnce({ size: 0 }) // existing file is empty/corrupt
+        .mockResolvedValue({ size: 5_600_000_000 }); // downloaded .part file is valid
       (RNFS.downloadFile as any).mockReturnValue({
         jobId: 12,
-        promise: Promise.resolve({statusCode: 200, bytesWritten: 5_600_000_000}),
+        promise: Promise.resolve({ statusCode: 200, bytesWritten: 5_600_000_000 }),
       });
 
       await store.downloadModel();
@@ -184,14 +195,14 @@ describe('ModelStore', () => {
       (RNFS.exists as any).mockImplementation((path: string) =>
         Promise.resolve(path.endsWith('.part')),
       );
-      (RNFS.stat as any).mockResolvedValueOnce({size: 1_000_000});
-      (RNFS.downloadFile as any).mockImplementation(({begin}: any) => {
+      (RNFS.stat as any).mockResolvedValueOnce({ size: 1_000_000 });
+      (RNFS.downloadFile as any).mockImplementation(({ begin }: any) => {
         if (begin) {
-          begin({jobId: 13, statusCode: 200, contentLength: 6_040_541_344, headers: {}});
+          begin({ jobId: 13, statusCode: 200, contentLength: 6_040_541_344, headers: {} });
         }
         return {
           jobId: 13,
-          promise: Promise.resolve({statusCode: 200, bytesWritten: 1_000_000}),
+          promise: Promise.resolve({ statusCode: 200, bytesWritten: 1_000_000 }),
         };
       });
 
@@ -208,16 +219,16 @@ describe('ModelStore', () => {
 
       const toFiles: string[] = [];
       let rejectFirst!: (err: Error) => void;
-      let resolveSecond!: (val: {statusCode: number; bytesWritten: number}) => void;
+      let resolveSecond!: (val: { statusCode: number; bytesWritten: number }) => void;
 
       (RNFS.exists as any).mockImplementation((path: string) =>
         Promise.resolve(path.endsWith('.part')),
       );
-      (RNFS.stat as any).mockResolvedValue({size: qwen.fileSizeBytes});
+      (RNFS.stat as any).mockResolvedValue({ size: qwen.fileSizeBytes });
       (RNFS.hash as any).mockResolvedValue(qwen.sha256);
 
       (RNFS.downloadFile as any)
-        .mockImplementationOnce(({toFile}: any) => {
+        .mockImplementationOnce(({ toFile }: any) => {
           toFiles.push(toFile);
           return {
             jobId: 101,
@@ -226,7 +237,7 @@ describe('ModelStore', () => {
             }),
           };
         })
-        .mockImplementationOnce(({toFile}: any) => {
+        .mockImplementationOnce(({ toFile }: any) => {
           toFiles.push(toFile);
           return {
             jobId: 102,
@@ -259,7 +270,7 @@ describe('ModelStore', () => {
       expect(RNFS.unlink).not.toHaveBeenCalledWith(toFiles[1]);
 
       // Second download finishes cleanly
-      resolveSecond({statusCode: 200, bytesWritten: qwen.fileSizeBytes});
+      resolveSecond({ statusCode: 200, bytesWritten: qwen.fileSizeBytes });
       await secondPromise;
 
       expect(RNFS.moveFile).toHaveBeenCalledWith(
@@ -297,25 +308,63 @@ describe('ModelStore', () => {
       expect(store.error).toContain('Model file not found');
     });
 
-    it('initializes llama.rn context with hardware-gated parameters', async () => {
+    it('initializes llama.rn context with progress callback and records runtimeBackend', async () => {
       await store.profileAndSelectBestModel();
       const active = store.activeModel!;
       (RNFS.exists as any).mockResolvedValue(true);
 
+      const observedProgress: number[] = [];
+      (initLlama as any).mockImplementationOnce(
+        async (_params: any, onProgress?: (p: number) => void) => {
+          if (onProgress) {
+            onProgress(25);
+            observedProgress.push(store.loadProgress);
+            onProgress(70);
+            observedProgress.push(store.loadProgress);
+          }
+          return mockContext;
+        },
+      );
+
       await store.loadModel();
 
-      expect(initLlama).toHaveBeenCalledWith({
-        model: expect.stringMatching(/qwen2\.5-1\.5b-instruct-q4_k_m\.gguf$/),
-        n_ctx: active.maxContextLength,
-        n_gpu_layers: active.recommendedGpuLayers,
-        use_mlock: true,
-        use_mmap: true,
-        use_progress_callback: true,
-      });
+      expect(initLlama).toHaveBeenCalledWith(
+        {
+          model: expect.stringMatching(/qwen2\.5-1\.5b-instruct-q4_k_m\.gguf$/),
+          n_ctx: active.maxContextLength,
+          n_gpu_layers: active.recommendedGpuLayers,
+          use_mlock: true,
+          use_mmap: true,
+        },
+        expect.any(Function),
+      );
 
+      expect(observedProgress).toEqual([25, 70]);
       expect(store.state).toBe('ready');
       expect(store.isReady).toBe(true);
       expect(store.loadProgress).toBe(100);
+      expect(store.runtimeBackend).toEqual({
+        androidLib: 'rnllama_jni_v8_2_dotprod_i8mm_opencl',
+        gpu: true,
+        gpuDevice: 'Qualcomm Adreno 740',
+        reasonNoGPU: undefined,
+      });
+    });
+
+    it('disables use_mlock on Android to preserve mmap demand-paging', async () => {
+      Object.defineProperty(Platform, 'OS', { value: 'android', configurable: true });
+      await store.profileAndSelectBestModel();
+      (RNFS.exists as any).mockResolvedValue(true);
+
+      await store.loadModel();
+
+      expect(initLlama).toHaveBeenCalledWith(
+        expect.objectContaining({
+          use_mlock: false,
+          use_mmap: true,
+        }),
+        expect.any(Function),
+      );
     });
 
     it('passes stepped-down context and q8_0 KV cache when gateResult recommends it', async () => {
@@ -336,18 +385,36 @@ describe('ModelStore', () => {
           cache_type_k: 'q8_0',
           cache_type_v: 'q8_0',
         }),
+        expect.any(Function),
       );
     });
 
-    it('releases native context cleanly on unloadModel', async () => {
+    it('rejects loadModel when gateResult.allowed is false or missing', async () => {
+      // Case 1: downloadModel sets activeModel without running profileAndGate
+      await store.downloadModel();
+      await expect(store.loadModel()).rejects.toThrow('Call profileAndGate() first');
+      expect(initLlama).not.toHaveBeenCalled();
+
+      // Case 2: profileAndSelectBestModel ran and denied the device
+      store = new ModelStore();
+      (DeviceInfo.getTotalMemory as any).mockResolvedValueOnce(2 * 1024 * 1024 * 1024);
+      await store.profileAndSelectBestModel();
+
+      await expect(store.loadModel()).rejects.toThrow('OOM crash');
+      expect(initLlama).not.toHaveBeenCalled();
+      expect(store.state).toBe('error');
+    });
+
+    it('releases native context cleanly on unloadModel and deduplicates concurrent unloads', async () => {
       await store.profileAndSelectBestModel();
       await store.loadModel();
 
-      await store.unloadModel();
+      await Promise.all([store.unloadModel(), store.unloadModel()]);
 
-      expect(mockContext.release).toHaveBeenCalled();
+      expect(mockContext.release).toHaveBeenCalledTimes(1);
       expect(store.state).toBe('idle');
       expect(store.isReady).toBe(false);
+      expect(store.runtimeBackend).toBeNull();
     });
   });
 
@@ -363,9 +430,9 @@ describe('ModelStore', () => {
       await store.loadModel();
 
       (mockContext.completion as any).mockImplementation(
-        async (_opts: any, onToken: (data: {token: string}) => void) => {
-          onToken({token: 'Hello'});
-          onToken({token: ' world'});
+        async (_opts: any, onToken: (data: { token: string }) => void) => {
+          onToken({ token: 'Hello' });
+          onToken({ token: ' world' });
           return {
             text: 'Hello world',
             tokens_predicted: 2,
@@ -409,9 +476,16 @@ describe('ModelStore', () => {
       const genPromise = store.generate('Long prompt');
       expect(store.state).toBe('generating');
 
-      store.stopGeneration();
+      const stopPromise = store.stopGeneration();
+      let stopSettled = false;
+      stopPromise.then(() => {
+        stopSettled = true;
+      });
 
+      await new Promise(resolve => setImmediate(resolve));
       expect(mockContext.stopCompletion).toHaveBeenCalled();
+      // stopGeneration must wait until generationPromise settles
+      expect(stopSettled).toBe(false);
 
       // Resolve the stalled completion with interrupted flag
       resolveCompletion({
@@ -420,9 +494,20 @@ describe('ModelStore', () => {
         interrupted: true,
       });
 
+      await stopPromise;
+      expect(stopSettled).toBe(true);
+
       const result = await genPromise;
       expect(result.stopped).toBe(true);
       expect(store.state).toBe('ready');
+
+      // Immediate follow-up generation succeeds without state race
+      (mockContext.completion as any).mockResolvedValueOnce({
+        text: 'Next output',
+        tokens_predicted: 2,
+      });
+      const next = await store.generate('Follow-up prompt');
+      expect(next.text).toBe('Next output');
     });
 
     it('prevents use-after-free crash by safely stopping in-flight generation on unloadModel', async () => {
@@ -487,6 +572,115 @@ describe('ModelStore', () => {
       expect(store.gateResult).toBeNull();
       expect(store.lastResult).toBeNull();
       expect(store.streamingTokens).toBe('');
+      expect(store.runtimeBackend).toBeNull();
+    });
+
+    it('stops generation on handleAppBackground and unloads context on handleMemoryWarning', async () => {
+      await store.profileAndSelectBestModel();
+      await store.loadModel();
+
+      let resolveCompletion: any;
+      (mockContext.completion as any).mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            resolveCompletion = resolve;
+          }),
+      );
+
+      const genPromise = store.generate('Background prompt');
+      const bgPromise = store.handleAppBackground();
+      await new Promise(resolve => setImmediate(resolve));
+      expect(mockContext.stopCompletion).toHaveBeenCalled();
+
+      resolveCompletion({ text: 'Partial', tokens_predicted: 1, interrupted: true });
+      await bgPromise;
+      await genPromise;
+      expect(store.state).toBe('ready');
+
+      await store.handleMemoryWarning();
+      expect(mockContext.release).toHaveBeenCalledTimes(1);
+      expect(store.state).toBe('idle');
+    });
+
+    it('releases context if unloadModel is called while initLlama is pending', async () => {
+      await store.profileAndSelectBestModel();
+      (RNFS.exists as any).mockResolvedValue(true);
+
+      let resolveInit: any;
+      (initLlama as any).mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            resolveInit = resolve;
+          }),
+      );
+
+      const loadPromise = store.loadModel();
+      await new Promise(resolve => setImmediate(resolve));
+      expect(store.state).toBe('loading');
+
+      // Simulate App unmount calling unloadModel() while initLlama is still resolving
+      await store.unloadModel();
+      expect(store.state).toBe('idle');
+
+      resolveInit(mockContext);
+      await loadPromise;
+
+      expect(mockContext.release).toHaveBeenCalledTimes(1);
+      expect(store.state).toBe('idle');
+      expect(store.isReady).toBe(false);
+    });
+
+    it('aborts generation before native completion if stopGeneration runs during chat formatting', async () => {
+      let resolveFormat: any;
+      (mockContext as any).getFormattedChat = jest.fn(
+        () =>
+          new Promise(resolve => {
+            resolveFormat = resolve;
+          }),
+      );
+
+      await store.profileAndSelectBestModel();
+      await store.loadModel();
+
+      try {
+        const genPromise = store.generate('Prompt during formatting');
+        await new Promise(resolve => setImmediate(resolve));
+
+        const stopPromise = store.stopGeneration();
+        resolveFormat({ type: 'llama-chat', prompt: 'Formatted prompt' });
+
+        const [genResult] = await Promise.all([genPromise, stopPromise]);
+        expect(mockContext.completion).not.toHaveBeenCalled();
+        expect(genResult.stopped).toBe(true);
+        expect(store.state).toBe('ready');
+      } finally {
+        delete (mockContext as any).getFormattedChat;
+      }
+    });
+
+    it('cancels active benchmark signal before stopping generation on handleAppBackground', async () => {
+      await store.profileAndSelectBestModel();
+      await store.loadModel();
+
+      const benchmarkSignal = store.startBenchmark();
+      expect(benchmarkSignal.aborted).toBe(false);
+
+      let resolveCompletion: any;
+      (mockContext.completion as any).mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            resolveCompletion = resolve;
+          }),
+      );
+
+      const genPromise = store.generate('Benchmark run');
+      const bgPromise = store.handleAppBackground();
+      expect(benchmarkSignal.aborted).toBe(true);
+
+      resolveCompletion({ text: 'Stopped', tokens_predicted: 1, interrupted: true });
+      await bgPromise;
+      await genPromise;
+      store.endBenchmark();
     });
   });
 });
