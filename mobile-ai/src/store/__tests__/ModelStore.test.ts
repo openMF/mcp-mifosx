@@ -303,9 +303,48 @@ describe('ModelStore', () => {
       await store.profileAndSelectBestModel();
       (RNFS.exists as any).mockResolvedValue(false);
 
-      await expect(store.loadModel()).rejects.toThrow('Model file not found');
+      await expect(store.loadModel()).rejects.toThrow('Download it first.');
       expect(store.state).toBe('error');
       expect(store.error).toContain('Model file not found');
+    });
+
+    it('allows a retry after checking the model file fails', async () => {
+      await store.profileAndSelectBestModel();
+      (RNFS.exists as any).mockRejectedValueOnce(new Error('Filesystem unavailable'));
+
+      await expect(store.loadModel()).rejects.toThrow('Filesystem unavailable');
+      expect(store.state).toBe('error');
+      expect(store.error).toContain('Filesystem unavailable');
+      expect(initLlama).not.toHaveBeenCalled();
+
+      // App.handleLoad clears the error state before retrying.
+      await store.unloadModel();
+      await store.loadModel();
+
+      expect(initLlama).toHaveBeenCalledTimes(1);
+      expect(store.isReady).toBe(true);
+      expect(store.error).toBeNull();
+    });
+
+    it('ignores a failed file check from a cancelled load', async () => {
+      await store.profileAndSelectBestModel();
+      let rejectFileCheck!: (error: Error) => void;
+      (RNFS.exists as any).mockImplementationOnce(
+        () =>
+          new Promise<boolean>((_, reject) => {
+            rejectFileCheck = reject;
+          }),
+      );
+
+      const cancelledLoad = store.loadModel();
+      await store.unloadModel();
+      await store.loadModel();
+      rejectFileCheck(new Error('Stale filesystem error'));
+      await cancelledLoad;
+
+      expect(initLlama).toHaveBeenCalledTimes(1);
+      expect(store.isReady).toBe(true);
+      expect(store.error).toBeNull();
     });
 
     it('initializes llama.rn context with progress callback and records runtimeBackend', async () => {
