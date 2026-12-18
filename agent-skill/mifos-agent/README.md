@@ -235,7 +235,7 @@ The `to_mcp_schema()` method exports `readOnly` and `destructive` as MCP-standar
 | `close_savings_account` | Close savings account | `account_id: int` | — | — |
 | `deposit` | Deposit into savings | `account_id: int`, `amount: float` | — | — |
 | `withdraw` | Withdraw from savings | `account_id: int`, `amount: float` | — | 🔴 destructive |
-| `apply_savings_charge` | Apply a charge/fee | `account_id: int`, `amount: float` | `charge_id=1` | — |
+| `apply_savings_charge` | Apply a charge/fee | `account_id: int`, `amount: float` | `charge_id` (left out: lists the savings charges) | — |
 | `calculate_and_post_interest` | Post accrued interest | `account_id: int` | — | — |
 
 ### Groups & Centers — 8 Tools

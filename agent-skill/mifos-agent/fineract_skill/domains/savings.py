@@ -269,11 +269,43 @@ def withdraw(client: FineractClient, account_id: int, amount: float, payment_typ
         return safe_result(None, error=str(exc))
 
 
+def _savings_charge_required(client: FineractClient) -> dict[str, Any]:
+    """Error for a savings charge with no charge id, listing the charges that fit.
+
+    Charge ids are tenant data, so charge 1 can be any charge on a tenant, or none.
+    Like ``apply_savings_fee`` in the Python server (#648), only active savings
+    charges with a specified due date are listed, since that is what this tool posts.
+    """
+    try:
+        charges = client.get("charges")
+    except FineractError as exc:
+        return safe_result(None, error=f"charge_id is required, and the charges could not be loaded: {exc}")
+    options = [
+        {"id": c.get("id"), "name": c.get("name"), "amount": c.get("amount")}
+        for c in charges
+        if isinstance(c, dict)
+        and c.get("active")
+        and (c.get("chargeAppliesTo") or {}).get("value") == "Savings"
+        and (c.get("chargeTimeType") or {}).get("value") == "Specified due date"
+    ] if isinstance(charges, list) else []
+    if not options:
+        return safe_result(
+            None, error="charge_id is required, but no active savings charge with a specified due date exists."
+        )
+    # safe_result only carries the message through, so the options are spelled out in it too
+    listed = "; ".join(f"{o['id']} = {o['name']} ({o['amount']})" for o in options)
+    return {
+        "ok": False,
+        "error": f"charge_id is required. Ask the user which charge applies: {listed}.",
+        "savings_charges": options,
+    }
+
+
 def apply_savings_charge(
     client: FineractClient,
     account_id: int,
     amount: float,
-    charge_id: int = 1,
+    charge_id: int | None = None,
 ) -> dict[str, Any]:
     """Apply a charge/fee to a savings account.
 
@@ -283,9 +315,12 @@ def apply_savings_charge(
         Savings account.
     amount : float
         Charge amount.
-    charge_id : int
-        Charge definition ID.
+    charge_id : int, optional
+        Id of one of this tenant's savings charges. Left out, nothing is posted and
+        the error lists the active savings charges as ``id = name (amount)``.
     """
+    if charge_id is None:
+        return _savings_charge_required(client)
     try:
         result = client.post(f"savingsaccounts/{account_id}/charges", {
             "chargeId": charge_id,
