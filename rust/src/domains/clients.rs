@@ -223,7 +223,7 @@ pub async fn undo_client_transaction(adapter: &FineractAdapter, req: ClientTrans
 }
 
 pub async fn get_client_addresses(adapter: &FineractAdapter, req: ClientIdReq) -> Result<CallToolResult, McpError> {
-    let res = adapter.execute_get(&format!("clients/{}/addresses", req.client_id), None).await.map_err(to_err)?;
+    let res = adapter.execute_get(&format!("client/{}/addresses", req.client_id), None).await.map_err(to_err)?;
     to_result(res)
 }
 

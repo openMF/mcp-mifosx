@@ -62,9 +62,21 @@ pub async fn get_loan_history(adapter: &FineractAdapter, req: LoanIdReq) -> Resu
     to_result(res)
 }
 
+/// The loans of a client that have something overdue. Fineract can't filter for that: GET /loans ignores
+/// `inArrears` and answers with every loan of the client, also the pending and closed ones.
 pub async fn get_overdue_loans(adapter: &FineractAdapter, req: ClientIdReq) -> Result<CallToolResult, McpError> {
-    let res = adapter.execute_get(&format!("loans?clientId={}&loanStatus=300&inArrears=true&associations=repaymentSchedule", req.client_id), None).await.map_err(to_err)?;
-    to_result(res)
+    let res = adapter.execute_get(&format!("loans?clientId={}", req.client_id), None).await.map_err(to_err)?;
+    let loans = res["pageItems"].as_array()
+        .ok_or_else(|| McpError::internal_error("Fineract sent no list of loans, so it is not known if one is overdue.".to_string(), None))?;
+    let overdue: Vec<serde_json::Value> = loans.iter()
+        .filter(|loan| loan["inArrears"] == true || loan["summary"]["totalOverdue"].as_f64().unwrap_or(0.0) > 0.0)
+        .map(|loan| json!({
+            "loanId": loan["id"], "accountNo": loan["accountNo"], "productName": loan["loanProductName"], "status": loan["status"]["value"],
+            "totalOverdue": loan["summary"]["totalOverdue"], "principalOutstanding": loan["summary"]["principalOutstanding"],
+            "currency": loan["summary"]["currency"]["code"]
+        }))
+        .collect();
+    to_result(json!({"count": overdue.len(), "overdueLoans": overdue}))
 }
 
 pub async fn create_loan(adapter: &FineractAdapter, req: CreateLoanReq) -> Result<CallToolResult, McpError> {
