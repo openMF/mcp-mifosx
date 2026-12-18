@@ -481,20 +481,16 @@ export class ModelStore {
       });
     }
 
-    const modelPath = this.modelFilePath;
-    const exists = await RNFS.exists(modelPath);
-    if (isLoadCancelled()) {
-      return;
-    }
-    if (!exists) {
-      runInAction(() => {
-        this.state = 'error';
-        this.error = `Model file not found at ${modelPath}. Download it first.`;
-      });
-      throw new Error(`Model file not found at ${modelPath}. Download it first.`);
-    }
-
     try {
+      const modelPath = this.modelFilePath;
+      const exists = await RNFS.exists(modelPath);
+      if (isLoadCancelled()) {
+        return;
+      }
+      if (!exists) {
+        throw new Error(`Model file not found at ${modelPath}. Download it first.`);
+      }
+
       const gpuLayers = this.gateResult?.recommendedGpuLayers ?? 0;
       const contextLength =
         this.gateResult?.recommendedContextLength ?? this.activeModel.maxContextLength;
@@ -552,13 +548,14 @@ export class ModelStore {
         `${backendInfo.gpuDevice ? `, device=${backendInfo.gpuDevice}` : ''}` +
         `${backendInfo.reasonNoGPU ? `, reasonNoGPU=${backendInfo.reasonNoGPU}` : ''})`,
       );
-    } catch (err: any) {
+    } catch (err) {
       if (isLoadCancelled()) {
         return;
       }
+      const message = err instanceof Error ? err.message : String(err);
       runInAction(() => {
         this.state = 'error';
-        this.error = `Failed to load model: ${err.message}`;
+        this.error = `Failed to load model: ${message}`;
         this.loadProgress = 0;
         this.runtimeBackend = null;
       });
