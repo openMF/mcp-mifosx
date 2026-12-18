@@ -146,7 +146,7 @@ All tools are registered in the `tools/` package and are discoverable by any MCP
 | `get_loan_details` | Get details and stats for a loan account |
 | `get_loan_summary_lean` | Get lean loan summary (IDs, balance, status only) |
 | `get_repayment_schedule` | Get the repayment schedule for a loan |
-| `get_loan_history` | Get full transaction history for a loan |
+| `get_loan_history` | Get one page of loan transactions and pagination metadata. Optional `page` is a zero-based nonnegative integer; `size` is a positive integer. Omitted parameters use Fineract defaults (page 0, size 50). Request subsequent pages to retrieve the full history. |
 | `get_overdue_loans` | Get overdue loans for a client |
 | `create_loan` | Create a new individual loan application |
 | `create_group_loan` | Create a group loan application |

@@ -7,6 +7,7 @@ package tools
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -113,6 +114,22 @@ func (r *Registry) registerTools(defs []BaseToolDef) {
 					} else {
 						continue
 					}
+				}
+
+				if d.Name == "get_loan_history" && (p.Name == "page" || p.Name == "size") {
+					text := fmt.Sprint(val)
+					if number, ok := val.(float64); ok {
+						text = strconv.FormatFloat(number, 'f', -1, 64)
+					}
+					minimum := int64(0)
+					if p.Name == "size" {
+						minimum = 1
+					}
+					number, err := strconv.ParseInt(text, 10, 64)
+					if err != nil || number < minimum {
+						return mcp.NewToolResultError(fmt.Sprintf("%s must be an integer >= %d", p.Name, minimum)), nil
+					}
+					val = number
 				}
 
 				if p.Name == "transactionAmount" || p.Name == "amount" {
