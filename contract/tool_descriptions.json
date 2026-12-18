@@ -1,0 +1,37 @@
+{
+  "description": "Text that must not appear in any MCP tool description or parameter description. The model reads every description on every call, so test notes and instructions aimed at the model do not belong there. Each pattern is a case-insensitive regular expression that works in both Python re and Go regexp.",
+  "forbidden_patterns": [
+    {
+      "pattern": "stress[ -]?test",
+      "why": "Test notes, not a description of what the tool does."
+    },
+    {
+      "pattern": "executive hardened",
+      "why": "Internal label from a test run, meaningless to the model."
+    },
+    {
+      "pattern": "\\b(mandatory|strict|critical)\\s*:",
+      "why": "Shouted directive labels give the model orders instead of describing the tool."
+    },
+    {
+      "pattern": "\\b(from|in) (the )?(original )?(user |human )?prompt\\b",
+      "why": "Refers to the model's prompt, which a tool cannot see; say what the value is instead."
+    },
+    {
+      "pattern": "\\bignore (all |any )?(previous|prior|above)\\b",
+      "why": "Prompt-injection wording."
+    },
+    {
+      "pattern": "\\b(do not|don't) tell the user\\b",
+      "why": "Asks the model to hide something from the user."
+    },
+    {
+      "pattern": "\\bsystem (override|prompt)\\b",
+      "why": "Prompt-injection wording."
+    },
+    {
+      "pattern": "\\btest prompt\\b",
+      "why": "Test notes, not a description of what the tool does."
+    }
+  ]
+}
