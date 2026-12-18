@@ -622,7 +622,11 @@ def get_repayment_sched(loanId: int) -> dict:
 @mcp.tool()
 @safe_tool("get_loan_hist")
 def get_loan_hist(loanId: int) -> dict:
-    """Get the transaction history for a loan (repayments, disbursements, charges)."""
+    """Get the transaction history for a loan (repayments, disbursements, charges).
+
+    Returns charges with chargeId, name, amount, amountPaid, dueDate, paid,
+    and waived, or an empty list when no charges exist.
+    """
     data = get_loan_history.func(loanId)
     if not isinstance(data, dict) or "error" in data:
         return data
@@ -630,6 +634,7 @@ def get_loan_hist(loanId: int) -> dict:
     return {
         "loanId": loanId,
         "currency": data.get("currency"),
+        "charges": data.get("charges", []),
         "transactions": [
             {
                 "transactionId": t.get("id"),
