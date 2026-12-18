@@ -539,20 +539,37 @@ workflows:
             const called = new Set(calls.filter(t => !t.is_error).map(t => t.tool));
             const h = answer.fineract_history && typeof answer.fineract_history === 'object' ? answer.fineract_history : answer;
             const match = ['external_id', 'name', 'none', 'ambiguous'].includes(h.match) ? h.match : 'none';
-            const count = value => (Number.isFinite(Number(value)) ? Number(value) : null);
+            const nonnegativeInteger = value => {
+              if (typeof value !== 'number' && (typeof value !== 'string' || value.trim() === '')) return null;
+              const parsed = Number(value);
+              return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+            };
+            const reportedClientId = nonnegativeInteger(h.client_id);
+            const clientId = reportedClientId > 0 ? reportedClientId : null;
+            const activeLoans = nonnegativeInteger(h.active_loans);
+            const overdueLoans = nonnegativeInteger(h.overdue_loans);
+            const overdueTool = 'get_overdue_loans_for_client';
+            // The runner supplies the call arguments. Match them to the client ID
+            // reported in the agent's history before accepting overdue evidence.
+            const overdueLookups = calls.filter(t =>
+              t.tool === overdueTool && clientId !== null && t.arguments?.clientId === clientId
+            );
+            const overdueLookupFailed = overdueLookups.some(t => t.is_error);
+            const overdueEvidenceMissing = !overdueLookups.some(t => !t.is_error) &&
+              (activeLoans === null || activeLoans > 0 || overdueLoans > 0 || overdueLookupFailed);
             const lookedUp = called.has('get_client_accts') || called.has('search_clients');
             const unverified = [];
             if (match !== 'none' && !lookedUp) unverified.push(`${match} match without a client lookup`);
             if (match === 'external_id' && !called.has('get_client')) unverified.push('external_id match without get_client');
-            if (count(h.active_loans) > 0 && !called.has('get_client_accts')) unverified.push('loans without get_client_accts');
-            if (count(h.overdue_loans) > 0 && !called.has('get_overdue_loans_for_client')) {
-              unverified.push('overdue loans without get_overdue_loans_for_client');
+            if (activeLoans > 0 && !called.has('get_client_accts')) unverified.push('loans without get_client_accts');
+            if (overdueEvidenceMissing) {
+              unverified.push(overdueLookupFailed ? `${overdueTool} failed` : `overdue loans without ${overdueTool}`);
             }
             const history = {
               match,
-              clientId: Number.isInteger(Number(h.client_id)) && Number(h.client_id) > 0 ? Number(h.client_id) : null,
-              activeLoans: count(h.active_loans),
-              overdueLoans: count(h.overdue_loans),
+              clientId,
+              activeLoans,
+              overdueLoans: overdueEvidenceMissing ? null : overdueLoans,
               notes: typeof h.notes === 'string' ? h.notes.slice(0, 300) : '',
               verified: unverified.length === 0,
               unverified
