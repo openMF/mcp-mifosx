@@ -47,6 +47,7 @@ from tools.domains.groups import (
     get_center,
     list_centers,
     list_groups,
+    remove_group_member,
 )
 from tools.domains.loans import (
     apply_late_fee,
@@ -100,7 +101,7 @@ class DomainRegistry:
                 validate_capture_quality, upload_client_document, verify_client_details
             ],
             "groups": [
-                list_groups, activate_group, add_group_member,
+                list_groups, activate_group, add_group_member, remove_group_member,
                 list_centers, get_center, create_center
             ],
             "loans": [

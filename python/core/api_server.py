@@ -279,6 +279,10 @@ def activate_group(group_id: int):
 def add_group_member(group_id: int, client_id: int):
     return handle_response(groups.add_group_member.func(group_id=group_id, client_id=client_id))
 
+@app.delete("/api/groups/{group_id}/members/{client_id}", tags=["Groups"])
+def remove_group_member(group_id: int, client_id: int):
+    return handle_response(groups.remove_group_member.func(group_id=group_id, client_id=client_id))
+
 # --- CENTER ENDPOINTS ---
 @app.get("/api/centers", tags=["Centers"])
 def list_centers(office_id: Optional[int] = None):

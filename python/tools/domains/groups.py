@@ -61,6 +61,13 @@ def add_group_member(group_id: int, client_id: int):
     payload = {"clientMembers": [client_id]}
     return fineract_client.execute_post(f"groups/{group_id}?command=associateClients", payload)
 
+@tool
+def remove_group_member(group_id: int, client_id: int):
+    """Answers: 'Remove client #5 from group #12'"""
+    logger.info(f"[Tool] Removing Client #{client_id} from Group #{group_id}...")
+    payload = {"clientMembers": [client_id]}
+    return fineract_client.execute_post(f"groups/{group_id}?command=disassociateClients", payload)
+
 # --- CENTER OPERATIONS ---
 
 @tool
