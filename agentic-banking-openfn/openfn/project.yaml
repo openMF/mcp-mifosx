@@ -564,6 +564,8 @@ workflows:
             if (activeLoans > 0 && !called.has('get_client_accts')) unverified.push('loans without get_client_accts');
             if (overdueEvidenceMissing) {
               unverified.push(overdueLookupFailed ? `${overdueTool} failed` : `overdue loans without ${overdueTool}`);
+            } else if (overdueLoans === null) {
+              unverified.push('overdue loans not a valid count');
             }
             const history = {
               match,

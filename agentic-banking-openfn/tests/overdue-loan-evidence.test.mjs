@@ -111,3 +111,23 @@ test('another client’s successful overdue lookup does not override the reporte
   assert.equal(history.verified, false);
   assert.deepEqual(history.unverified, [`${overdueTool} failed`]);
 });
+
+test('a successful lookup cannot verify an invalid overdue count', async () => {
+  const history = await reviewHistory([overdueSuccess], { overdue_loans: -1 });
+  assert.equal(history.overdueLoans, null);
+  assert.equal(history.verified, false);
+  assert.deepEqual(history.unverified, ['overdue loans not a valid count']);
+});
+
+test('zero active loans cannot verify a missing overdue count', async () => {
+  const history = await reviewHistory([], { active_loans: 0, overdue_loans: undefined });
+  assert.equal(history.overdueLoans, null);
+  assert.equal(history.verified, false);
+  assert.deepEqual(history.unverified, ['overdue loans not a valid count']);
+});
+
+test('a failed lookup remains the only reason for an unknown overdue count', async () => {
+  const history = await reviewHistory([overdueFailure], { overdue_loans: null });
+  assert.equal(history.verified, false);
+  assert.deepEqual(history.unverified, [`${overdueTool} failed`]);
+});
