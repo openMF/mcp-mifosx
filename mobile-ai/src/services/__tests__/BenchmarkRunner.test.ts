@@ -7,13 +7,16 @@ jest.mock('../../store/ModelStore', () => {
     modelStore: {
       isReady: true,
       generate: jest.fn(),
+      startBenchmark: jest.fn(),
+      endBenchmark: jest.fn(),
     },
   };
 });
 
 describe('BenchmarkRunner', () => {
   beforeEach(() => {
-    jest.clearAllMocks();
+    jest.resetAllMocks();
+    jest.mocked(modelStore.startBenchmark).mockReturnValue(new AbortController().signal);
     (modelStore as any).isReady = true;
   });
 
@@ -72,6 +75,8 @@ describe('BenchmarkRunner', () => {
     const summary = await runBenchmark(3, 128);
 
     expect(modelStore.generate).toHaveBeenCalledTimes(3);
+    expect(modelStore.startBenchmark).toHaveBeenCalledTimes(1);
+    expect(modelStore.endBenchmark).toHaveBeenCalledTimes(1);
     // Check parameters: prompt, maxTokens=128, temperature=0.1
     expect(modelStore.generate).toHaveBeenNthCalledWith(
       1,
@@ -92,26 +97,40 @@ describe('BenchmarkRunner', () => {
     expect(summary.runs[0].result).toEqual(mockResults[0]);
   });
 
-  it('does not start subsequent runs after benchmark is cancelled on backgrounding', async () => {
+  it.each([
+    {cancelRun: 1, abort: true},
+    {cancelRun: 2, abort: true},
+    {cancelRun: 3, abort: true},
+    {cancelRun: 2, abort: false},
+  ])('rejects cancellation during run $cancelRun (abort signal: $abort)', async ({cancelRun, abort}) => {
     const controller = new AbortController();
-    (modelStore as any).startBenchmark = jest.fn(() => controller.signal);
-    (modelStore as any).endBenchmark = jest.fn();
+    jest.mocked(modelStore.startBenchmark).mockReturnValue(controller.signal);
 
-    (modelStore.generate as any).mockImplementationOnce(async () => {
-      controller.abort();
+    let callCount = 0;
+    jest.mocked(modelStore.generate).mockImplementation(async () => {
+      callCount++;
+      const cancelled = callCount === cancelRun;
+      if (cancelled && abort) {
+        controller.abort();
+      }
       return {
-        text: 'Partial',
+        text: cancelled ? 'Partial' : 'Complete',
         tokensGenerated: 5,
         tokPerSec: 10,
         ttftMs: 100,
         totalMs: 500,
         peakMemoryMb: 0,
-        stopped: true,
+        stopped: cancelled && !abort,
       };
     });
 
-    await expect(runBenchmark(3, 128)).rejects.toThrow('Benchmark cancelled.');
-    expect(modelStore.generate).toHaveBeenCalledTimes(1);
-    expect((modelStore as any).endBenchmark).toHaveBeenCalledTimes(1);
+    try {
+      await expect(runBenchmark(4, 128)).rejects.toThrow('Benchmark cancelled.');
+    } finally {
+      expect(modelStore.generate).toHaveBeenCalledTimes(cancelRun);
+      expect(modelStore.startBenchmark).toHaveBeenCalledTimes(1);
+      expect(modelStore.endBenchmark).toHaveBeenCalledTimes(1);
+      expect(controller.signal.aborted).toBe(abort);
+    }
   });
 });

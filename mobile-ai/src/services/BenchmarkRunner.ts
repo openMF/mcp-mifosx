@@ -56,6 +56,7 @@ const BENCHMARK_PROMPTS = [
  * @param runs - Number of complete benchmark cycles (default: 3)
  * @param maxTokens - Max tokens per generation (default: 256)
  * @returns BenchmarkSummary with aggregated metrics
+ * @throws If cancelled before all requested runs complete.
  */
 export async function runBenchmark(
   runs: number = 3,
@@ -111,7 +112,7 @@ export async function runBenchmark(
     }
   }
 
-  if (allRuns.length === 0) {
+  if (allRuns.length < runs) {
     throw new Error('Benchmark cancelled.');
   }
 
