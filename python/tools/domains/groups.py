@@ -64,6 +64,10 @@ def add_group_member(group_id: int, client_id: int):
 @tool
 def remove_group_member(group_id: int, client_id: int):
     """Answers: 'Remove client #5 from group #12'"""
+    # The REST route calls this directly, without the MCP wrapper's checks.
+    for name, value in (("group_id", group_id), ("client_id", client_id)):
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            return {"error": f"{name} must be a positive integer."}
     logger.info(f"[Tool] Removing Client #{client_id} from Group #{group_id}...")
     payload = {"clientMembers": [client_id]}
     return fineract_client.execute_post(f"groups/{group_id}?command=disassociateClients", payload)
