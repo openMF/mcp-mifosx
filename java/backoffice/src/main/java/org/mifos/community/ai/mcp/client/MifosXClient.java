@@ -216,15 +216,20 @@ public interface MifosXClient {
 
     @GET
     @Produces(MediaType.APPLICATION_JSON)
-    @Path("fineract-provider/api/v1/loans/{accountNo}/transactions/template")
-    JsonNode getLoanRepaymentTemplate(@PathParam("accountNo") Integer accountNo,
+    @Path("fineract-provider/api/v1/loans")
+    JsonNode findLoansByAccountNo(@QueryParam("accountNo") String accountNo);
+
+    @GET
+    @Produces(MediaType.APPLICATION_JSON)
+    @Path("fineract-provider/api/v1/loans/{loanId}/transactions/template")
+    JsonNode getLoanRepaymentTemplate(@PathParam("loanId") Long loanId,
                                       @QueryParam("command") String command);
 
     @POST
     @Consumes(MediaType.APPLICATION_JSON)
     @Produces(MediaType.APPLICATION_JSON)
-    @Path("fineract-provider/api/v1/loans/{accountNo}/transactions")
-    JsonNode loanRepayment(@PathParam("accountNo") Integer accountNo,
+    @Path("fineract-provider/api/v1/loans/{loanId}/transactions")
+    JsonNode loanRepayment(@PathParam("loanId") Long loanId,
                            @QueryParam("command") String command,
                            String loanRepayment);
     
