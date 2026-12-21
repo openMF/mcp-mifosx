@@ -60,7 +60,7 @@ from tools.domains.documents import (
     verify_client_details as verify_client_details_domain,
 )
 from tools.domains.groups import activate_group as activate_group_domain
-from tools.domains.groups import add_group_member, list_centers, list_groups
+from tools.domains.groups import add_group_member, list_centers, list_groups, remove_group_member
 from tools.domains.groups import create_center as create_center_domain
 from tools.domains.groups import create_group as create_group_domain
 from tools.domains.groups import get_center as get_center_domain
@@ -447,6 +447,12 @@ def activate_pending_group(groupId: int) -> dict:
 def add_member_to_group(groupId: int, clientId: int) -> dict:
     """Add a client member to a group"""
     return add_group_member.func(groupId, clientId)
+
+@mcp.tool()
+@safe_tool("remove_member_from_group")
+def remove_member_from_group(groupId: StrictInt, clientId: StrictInt) -> dict:
+    """Remove a client member from a group"""
+    return remove_group_member.func(groupId, clientId)
 
 @mcp.tool()
 @safe_tool("list_all_centers", list_key="centers")

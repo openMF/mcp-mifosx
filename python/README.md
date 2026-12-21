@@ -180,6 +180,7 @@ All tools are registered in `mcp_server.py` with `@mcp.tool()` and are discovera
 | `list_all_groups`        | List all lending groups          |
 | `activate_pending_group` | Activate a pending lending group |
 | `add_member_to_group`    | Add a client to a group          |
+| `remove_member_from_group` | Remove a client from a group   |
 | `list_all_centers`       | List all centers                 |
 | `get_center`             | Show details for a center        |
 | `create_new_center`      | Create a new center              |
