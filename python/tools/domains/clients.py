@@ -81,10 +81,15 @@ def activate_client(client_id: int):
 
 @tool
 def update_client_mobile(client_id: int, new_mobile_no: str):
-    """Answers: 'Update this client's phone number to 555-0199'"""
+    """Answers: 'Update this client's phone number to 555-0199'
+    new_mobile_no is stripped of surrounding spaces. A blank or whitespace-only
+    number returns {"error": ...} and nothing is sent, because Fineract would
+    save it and clear the client's existing mobile."""
     logger.info(f"[Tool] Updating mobile number for Client #{client_id}...")
+    if not isinstance(new_mobile_no, str) or new_mobile_no.strip() == "":
+        return {"error": "new_mobile_no must be a non-empty string."}
     payload = {
-        "mobileNo": new_mobile_no
+        "mobileNo": new_mobile_no.strip()
     }
     # Notice this uses PUT instead of POST for updates
     return fineract_client.execute_put(f"clients/{client_id}", payload)
