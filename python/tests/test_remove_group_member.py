@@ -8,11 +8,13 @@
 Before this, the Python server could add a client to a group but not take one out,
 so an agent asked to move a client between groups had no way to finish the job."""
 
+import asyncio
 import inspect
 from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
+from fastmcp import Client, FastMCP
 from fastmcp.exceptions import ToolError
 from pydantic import StrictInt
 
@@ -46,6 +48,34 @@ def test_mcp_schema_takes_strict_ints() -> None:
     params = inspect.signature(mcp_server.remove_member_from_group).parameters
     assert params["groupId"].annotation is StrictInt
     assert params["clientId"].annotation is StrictInt
+
+
+def _call_through_mcp_client(arguments: dict) -> object:
+    # The shared server hides this tool under the default read-only profile, so
+    # register it on a server of its own to exercise the real MCP input schema.
+    server = FastMCP("remove-member-test")
+    server.tool()(mcp_server.remove_member_from_group)
+
+    async def run() -> object:
+        async with Client(server) as client:
+            return await client.call_tool("remove_member_from_group", arguments)
+
+    return asyncio.run(run())
+
+
+def test_mcp_client_call_with_int_ids_succeeds() -> None:
+    with patch.object(fineract_client, "execute_post", return_value={"groupId": 12}) as post:
+        result = _call_through_mcp_client({"groupId": 12, "clientId": 5})
+    assert result.data["groupId"] == 12
+    assert post.call_args.args == ("groups/12?command=disassociateClients", {"clientMembers": [5]})
+
+
+@pytest.mark.parametrize("arguments", [{"groupId": 12, "clientId": True}, {"groupId": True, "clientId": 5}])
+def test_mcp_client_call_with_a_bool_id_is_rejected(arguments: dict) -> None:
+    with patch.object(fineract_client, "execute_post") as post:
+        with pytest.raises(ToolError, match="(?i)valid integer"):
+            _call_through_mcp_client(arguments)
+    post.assert_not_called()
 
 
 @pytest.mark.parametrize("bad", [True, 0, -1])
