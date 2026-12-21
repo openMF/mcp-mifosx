@@ -25,10 +25,12 @@ describe('BenchmarkRunner', () => {
     );
   });
 
-  it('rejects if runs count is less than 1', async () => {
-    await expect(runBenchmark(0, 256)).rejects.toThrow(
+  it.each([0, -1, NaN, Infinity, -Infinity, 1.5])('rejects invalid run count %s before execution', async runs => {
+    await expect(runBenchmark(runs, 256)).rejects.toThrow(
       'Benchmark requires at least 1 run.',
     );
+    expect(modelStore.startBenchmark).not.toHaveBeenCalled();
+    expect(modelStore.generate).not.toHaveBeenCalled();
   });
 
   it('executes requested number of runs and calculates aggregated metrics accurately', async () => {
