@@ -118,21 +118,60 @@ def get_loan_history(loan_id: int):
 def get_overdue_loans(client_id: int):
     """Answers: 'Show me all overdue loans for this client' or 'Which loans are in arrears?'"""
     logger.info(f"[Tool] Fetching overdue loans for Client #{client_id}...")
-    response = fineract_client.execute_get(f"loans?clientId={client_id}&loanStatus=300&inArrears=true&associations=repaymentSchedule")
-    if "error" in response:
-        return response
-    loans = response.get("pageItems", response) if isinstance(response, dict) else response
+    filters = {
+        "clientId": client_id,
+        "loanStatus": 300,
+        "inArrears": "true",
+        "associations": "repaymentSchedule",
+        "limit": 200,
+    }
     overdue = []
-    for loan in (loans if isinstance(loans, list) else []):
-        summary = loan.get("summary", {})
-        if summary.get("totalOverdue", 0) > 0 or loan.get("inArrears", False):
-            overdue.append({
-                "loanId": loan.get("id"),
-                "accountNo": loan.get("accountNo"),
-                "principal": summary.get("principalOutstanding"),
-                "totalOverdue": summary.get("totalOverdue"),
-                "status": loan.get("status", {}).get("value"),
-            })
+    seen_ids = set()
+    offset = 0
+    total = None
+    while True:
+        response = fineract_client.execute_get("loans", params={**filters, "offset": offset})
+        if isinstance(response, dict) and "error" in response:
+            return response
+
+        loans = response.get("pageItems") if isinstance(response, dict) else response
+        if not isinstance(loans, list):
+            return {"error": "Invalid loan response from Fineract: expected a loan list."}
+        page_total = response.get("totalFilteredRecords") if isinstance(response, dict) else None
+        if page_total is not None:
+            if type(page_total) is not int or page_total < offset + len(loans):
+                return {"error": "Invalid totalFilteredRecords in Fineract loan response."}
+            if total is not None and page_total != total:
+                return {"error": "Loan count changed during pagination. Please retry."}
+            total = page_total
+
+        for loan in loans:
+            if not isinstance(loan, dict) or type(loan.get("id")) is not int:
+                return {"error": "Invalid loan record from Fineract."}
+            loan_id = loan["id"]
+            if loan_id in seen_ids:
+                return {"error": "Duplicate loan ID during pagination. Please retry."}
+            seen_ids.add(loan_id)
+
+            summary = loan.get("summary") or {}
+            status = loan.get("status") or {}
+            amount = summary.get("totalOverdue")
+            if (amount is not None and amount > 0) or loan.get("inArrears"):
+                overdue.append({
+                    "loanId": loan_id,
+                    "accountNo": loan.get("accountNo"),
+                    "principal": summary.get("principalOutstanding"),
+                    "totalOverdue": amount,
+                    "status": status.get("value"),
+                })
+
+        # Count every row scanned, even when the entire page was filtered out.
+        offset += len(loans)
+        if total is None or offset >= total:
+            break
+        if not loans:
+            return {"error": "Fineract returned an empty page before all loans were retrieved."}
+
     return {"overdueLoans": overdue, "count": len(overdue)}
 
 
