@@ -723,9 +723,46 @@ public class MifosXServer {
         return mifosXClient.disburseLoanAccount(loanAccountNumber,command,jsonDisburseLoanAccount);
     }
 
+    private long resolveRepaymentLoanId(String accountNo) {
+        if (accountNo == null || accountNo.isBlank()) {
+            throw new IllegalArgumentException("Loan account number is required.");
+        }
+
+        JsonNode response = mifosXClient.findLoansByAccountNo(accountNo);
+        JsonNode loans = response == null ? null : response.get("pageItems");
+        if (loans == null || !loans.isArray()) {
+            throw new IllegalStateException("Invalid loan lookup response from Fineract.");
+        }
+        JsonNode total = response.path("totalFilteredRecords");
+        if (!total.isIntegralNumber() || !total.canConvertToLong()
+                || total.longValue() < loans.size() || (loans.isEmpty() && total.longValue() != 0)) {
+            throw new IllegalStateException("Invalid loan count in Fineract lookup response.");
+        }
+        if (loans.isEmpty()) {
+            throw new IllegalArgumentException("No loan found for this account number.");
+        }
+        if (total.longValue() > 1) {
+            throw new IllegalArgumentException("Multiple loans found for this account number.");
+        }
+
+        JsonNode loan = loans.get(0);
+        String returnedAccountNo = loan.path("accountNo").textValue();
+        if (returnedAccountNo == null || returnedAccountNo.isBlank()) {
+            throw new IllegalStateException("Missing loan account number in Fineract lookup response.");
+        }
+        if (!accountNo.equals(returnedAccountNo)) {
+            throw new IllegalArgumentException("The returned loan account number does not match.");
+        }
+        JsonNode id = loan.path("id");
+        if (!id.isIntegralNumber() || !id.canConvertToLong() || id.longValue() <= 0) {
+            throw new IllegalStateException("Fineract returned an invalid loan ID.");
+        }
+        return id.longValue();
+    }
+
     @Tool(description = "Make a loan repayment using the loan account number and payment type. " +
             "Optionally, include the repayment amount, transaction date, external ID, a note, and payment details.")
-    JsonNode makeLoanRepayment (@ToolArg(description = "Loan account number as a number (e.g. 1)") Integer loanAccountNumber,
+    JsonNode makeLoanRepayment (@ToolArg(description = "Exact loan account number, including leading zeros (e.g. 000042)") String loanAccountNumber,
                                 @ToolArg(description = "Name of the payment type as a string (e.g. \"Money Transfer\")") String paymentType,
                                 @ToolArg(description = "Repayment amount as a number (e.g. 6687.59). " +
                                         "If omitted, the system uses the expected repayment amount.", required = false) Double amount,
@@ -743,7 +780,8 @@ public class MifosXServer {
         LoanRepayment loanRepayment = new LoanRepayment();
         PaymentType selectedPaymentType = null;
 
-        JsonNode jsonNode = mifosXClient.getLoanRepaymentTemplate(loanAccountNumber, command);
+        long loanId = resolveRepaymentLoanId(loanAccountNumber);
+        JsonNode jsonNode = mifosXClient.getLoanRepaymentTemplate(loanId, command);
         ObjectMapper ow = new ObjectMapper();
         LoanRepaymentTemplate template = ow.treeToValue(jsonNode, LoanRepaymentTemplate.class);
 
@@ -773,7 +811,7 @@ public class MifosXServer {
         loanRepayment.setLocale("en");
 
         String jsonLoanRepayment = ow.writeValueAsString(loanRepayment);
-        return mifosXClient.loanRepayment(loanAccountNumber,command,jsonLoanRepayment);
+        return mifosXClient.loanRepayment(loanId, command, jsonLoanRepayment);
     }
 
     // --- Charges Domain ---
