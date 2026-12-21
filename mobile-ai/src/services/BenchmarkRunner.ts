@@ -53,7 +53,7 @@ const BENCHMARK_PROMPTS = [
 /**
  * Run a benchmark suite against the currently loaded model.
  *
- * @param runs - Number of complete benchmark cycles (default: 3)
+ * @param runs - Positive integer number of complete benchmark cycles (default: 3)
  * @param maxTokens - Max tokens per generation (default: 256)
  * @returns BenchmarkSummary with aggregated metrics
  */
@@ -65,7 +65,7 @@ export async function runBenchmark(
     throw new Error('Model must be loaded before benchmarking.');
   }
 
-  if (runs < 1) {
+  if (!Number.isInteger(runs) || runs < 1) {
     throw new Error('Benchmark requires at least 1 run.');
   }
 
