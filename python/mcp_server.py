@@ -61,6 +61,7 @@ from tools.domains.documents import (
 )
 from tools.domains.groups import activate_group as activate_group_domain
 from tools.domains.groups import add_group_member, list_centers, list_groups
+from tools.domains.groups import close_group as close_group_domain
 from tools.domains.groups import create_center as create_center_domain
 from tools.domains.groups import create_group as create_group_domain
 from tools.domains.groups import get_center as get_center_domain
@@ -441,6 +442,16 @@ def list_all_groups(officeId: int = None) -> dict:
 def activate_pending_group(groupId: int) -> dict:
     """Activate a pending group"""
     return activate_group_domain.func(groupId)
+
+@mcp.tool()
+@safe_tool("close_lending_group")
+def close_lending_group(groupId: StrictInt, closureReasonId: Optional[StrictInt] = None) -> dict:
+    """Close a lending group.
+    closureReasonId is required by Fineract (a GroupClosureReason code value). If it is
+    missing, nothing is closed and the error lists the configured reasons
+    (id = name) so you can ask the user which one applies.
+    Fineract refuses to close a group that still has active clients or open loans or savings."""
+    return close_group_domain.func(groupId, closureReasonId)
 
 @mcp.tool()
 @safe_tool("add_member_to_group")

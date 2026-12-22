@@ -64,6 +64,10 @@ class GroupCreate(BaseModel):
     office_id: Annotated[int, Field(strict=True, gt=0)]
     client_members: Optional[list] = None
 
+class GroupClose(BaseModel):
+    # strict, so true is not taken as reason 1
+    closure_reason_id: Optional[Annotated[int, Field(strict=True, gt=0)]] = None
+
 class CenterCreate(BaseModel):
     name: str
     # strict, so true is not taken as office 1
@@ -274,6 +278,10 @@ def list_groups(office_id: Optional[int] = None):
 @app.post("/api/groups/{group_id}/activate", tags=["Groups"])
 def activate_group(group_id: int):
     return handle_response(groups.activate_group.func(group_id=group_id))
+
+@app.post("/api/groups/{group_id}/close", tags=["Groups"])
+def close_group(group_id: int, payload: GroupClose):
+    return handle_response(groups.close_group.func(group_id=group_id, closure_reason_id=payload.closure_reason_id))
 
 @app.post("/api/groups/{group_id}/members/{client_id}", tags=["Groups"])
 def add_group_member(group_id: int, client_id: int):

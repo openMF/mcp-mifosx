@@ -55,6 +55,15 @@
       "tenant_ids": ["closureReasonId"],
       "live_probe": true
     },
+    "group.close": {
+      "method": "POST",
+      "path": "groups/{id}",
+      "command": "close",
+      "source": "GroupingTypesDataValidator.validateForGroupClose (GROUP_CLOSE_REQUEST_DATA_PARAMETERS); GroupingTypesWritePlatformServiceJpaRepositoryImpl.closeGroup. Newer builds (0af182c14b) validate GroupCloseRequest and ignore unknown fields, so there is no live probe",
+      "allowed": ["locale", "dateFormat", "closureDate", "closureReasonId"],
+      "required": ["closureDate", "closureReasonId"],
+      "tenant_ids": ["closureReasonId"]
+    },
     "savings.deposit": {
       "method": "POST",
       "path": "savingsaccounts/{id}/transactions",

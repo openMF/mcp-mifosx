@@ -60,6 +60,8 @@ SCENARIOS: List[Scenario] = [
              {"name": "Withdrawal fee", "amount": 2, "chargeAppliesTo": 2, "chargeTimeType": 5}),
     Scenario("close_client_profile", "close_client_profile", "client.close",
              {"clientId": 5, "closureReasonId": 41}, {"closureReasonId": "closureReasonId"}),
+    Scenario("close_lending_group", "close_lending_group", "group.close",
+             {"groupId": 12, "closureReasonId": 51}, {"closureReasonId": "closureReasonId"}),
     Scenario("deposit", "deposit", "savings.deposit",
              {"accountId": 8, "amount": 50, "paymentTypeId": 4}, {"paymentTypeId": "paymentTypeId"}),
     Scenario("withdraw", "withdraw", "savings.withdrawal",
@@ -176,6 +178,8 @@ def _fake_fineract_get(endpoint: str, params: Optional[Dict[str, Any]] = None) -
         return {"rescheduleReasons": [{"id": 30, "name": "Customer request", "active": True}]}
     if path == "clients/template":
         return {"narrations": [{"id": 41, "name": "Moved away"}]}
+    if path == "groups/template":
+        return {"closureReasons": [{"id": 51, "name": "Dissolved"}]}
     if path == "paymenttypes":
         return [{"id": 4, "name": "Cash", "isCashPayment": True}]
     return {"error": f"Fineract fake has no answer for GET {endpoint}", "status_code": 404}
