@@ -33,6 +33,7 @@ import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 import org.jboss.logging.Logger;
@@ -490,7 +491,7 @@ public class MifosXServer {
         ObjectMapper ow = new ObjectMapper();
 
         LocalDate currentDate = LocalDate.now();
-        DateTimeFormatter dtf = DateTimeFormatter.ofPattern("dd MMMM yyyy");
+        DateTimeFormatter dtf = DateTimeFormatter.ofPattern("dd MMMM yyyy", Locale.ENGLISH);
         String formattedDate = currentDate.format(dtf);
 
         tf.setFromOfficeId(fromOffice);
