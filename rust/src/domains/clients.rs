@@ -4,6 +4,7 @@
 // file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
 use crate::adapter::FineractAdapter;
+use crate::domains::charges;
 use rmcp::schemars;
 use rmcp::{ErrorData as McpError, model::{CallToolResult, ContentBlock}};
 use serde_json::json;
@@ -37,7 +38,6 @@ pub struct CreateIdentifierReq { pub client_id: i64, pub document_type_id: i64, 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 pub struct ApplyClientChargeReq {
     pub client_id: i64,
-    /// The charge template ID to apply. If not specified, auto-discovers a valid client charge.
     pub charge_id: Option<i64>,
     /// The dollar amount to charge. Use the exact number from the user's request. Must be > 0.
     pub amount: f64,
@@ -134,7 +134,11 @@ pub async fn delete_client(adapter: &FineractAdapter, req: ClientIdReq) -> Resul
 }
 
 pub async fn close_client(adapter: &FineractAdapter, req: CloseClientReq) -> Result<CallToolResult, McpError> {
-    let payload = json!({ "closureDate": today(), "dateFormat": "dd MMMM yyyy", "locale": "en", "closureReasonId": req.closure_reason_id.unwrap_or(17) });
+    let Some(closure_reason_id) = req.closure_reason_id else {
+        let template = adapter.execute_get("clients/template?commandParam=close", None).await.map_err(to_err)?;
+        return Err(super::ask_for("closure_reason_id", "closure reason", template["narrations"].as_array().into_iter().flatten()));
+    };
+    let payload = json!({ "closureDate": today(), "dateFormat": "dd MMMM yyyy", "locale": "en", "closureReasonId": closure_reason_id });
     let res = adapter.execute_post(&format!("clients/{}?command=close", req.client_id), &payload).await.map_err(to_err)?;
     to_result(res)
 }
@@ -164,28 +168,7 @@ pub async fn apply_client_charge(adapter: &FineractAdapter, req: ApplyClientChar
     if req.amount <= 0.0 {
         return Ok(CallToolResult::error(vec![ContentBlock::text("ERROR: amount was 0 which is invalid. You MUST re-read the user's ORIGINAL message to find the dollar amount they specified. Pass that exact number as the amount parameter. DO NOT use any amount from a previous API response.")]));
     }
-    let charge_id = match req.charge_id {
-        Some(id) => id,
-        None => {
-            let templates = adapter.execute_get(&format!("clients/{}/charges/template", req.client_id), None).await.map_err(to_err)?;
-            let arr = templates.as_array().ok_or_else(|| McpError::internal_error("Unexpected template response format".to_string(), None))?;
-            
-            if arr.is_empty() {
-                return Err(McpError::internal_error("No client-applicable charge templates found. Create a charge with chargeAppliesTo=3 (Client) first.".to_string(), None));
-            } else if arr.len() > 1 {
-                let options: Vec<String> = arr.iter()
-                    .map(|c| format!("{} (ID: {})", c.get("name").and_then(|v| v.as_str()).unwrap_or("Unknown"), c.get("id").unwrap_or(&json!(0))))
-                    .collect();
-                return Err(McpError::invalid_request(
-                    format!("Ambiguous charge request. Multiple templates found. Please specify a charge_id from: {}", options.join(", ")),
-                    None
-                ));
-            }
-
-            arr[0].get("id").and_then(|id| id.as_i64())
-                .ok_or_else(|| McpError::internal_error("Could not find ID in charge template.".to_string(), None))?
-        }
-    };
+    let Some(charge_id) = req.charge_id else { return Err(charges::ask_for_charge(adapter, "Client").await) };
     let payload = json!({ "chargeId": charge_id, "amount": req.amount, "dueDate": today(), "dateFormat": "dd MMMM yyyy", "locale": "en" });
     let res = adapter.execute_post(&format!("clients/{}/charges", req.client_id), &payload).await.map_err(to_err)?;
     to_result(res)
