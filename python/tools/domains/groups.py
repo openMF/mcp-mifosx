@@ -8,6 +8,7 @@ import logging
 from typing import Optional
 
 from langchain_core.tools import tool
+from pydantic import StrictInt
 
 from tools.mcp_adapter import fineract_client
 from tools.utils import get_fineract_today
@@ -61,7 +62,7 @@ def _group_closure_reason_required() -> dict:
     if not isinstance(template, dict) or "error" in template:
         return {"error": "closure_reason_id is required, and the available closure reasons "
                          f"could not be loaded: {template.get('error') if isinstance(template, dict) else template}"}
-    reasons = [{"id": r.get("id"), "name": r.get("name")} for r in template.get("closureReasons") or []]
+    reasons: list[dict] = [{"id": r.get("id"), "name": r.get("name")} for r in template.get("closureReasons") or []]
     if not reasons:
         return {"error": "closure_reason_id is required, but no closure reasons are configured. "
                          "Add a value to the 'GroupClosureReason' code in Fineract first."}
@@ -71,7 +72,7 @@ def _group_closure_reason_required() -> dict:
             "closure_reasons": reasons}
 
 @tool
-def close_group(group_id: int, closure_reason_id: Optional[int] = None):
+def close_group(group_id: StrictInt, closure_reason_id: Optional[StrictInt] = None) -> dict:
     """Answers: 'Close group #12, it has been dissolved'
     Fineract requires a closure reason (a GroupClosureReason code value). Without
     closure_reason_id nothing is submitted; the reasons configured in Fineract are

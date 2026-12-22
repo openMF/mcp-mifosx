@@ -12,6 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 from fastmcp import Client, FastMCP
 from fastmcp.exceptions import ToolError
+from pydantic import ValidationError
 
 import mcp_server
 from core import api_server
@@ -19,7 +20,7 @@ from tools.domains.groups import close_group
 from tools.mcp_adapter import fineract_client
 
 # GET groups/template?command=close, trimmed: the active GroupClosureReason values
-TEMPLATE = {"closureReasons": [
+TEMPLATE: dict[str, list[dict]] = {"closureReasons": [
     {"id": 51, "name": "Dissolved", "position": 0, "active": True, "mandatory": False},
     {"id": 52, "name": "Merged", "position": 1, "active": True, "mandatory": False},
 ]}
@@ -91,6 +92,15 @@ def test_domain_function_rejects_bad_ids_before_any_request(bad: object) -> None
         assert close_group.func(12, bad) == {"error": "closure_reason_id must be a positive integer."}
     post.assert_not_called()
     get.assert_not_called()
+
+
+@pytest.mark.parametrize("arguments", [{"group_id": True, "closure_reason_id": 52}, {"group_id": 12, "closure_reason_id": True}])
+def test_langchain_schema_rejects_a_bool_id(arguments: dict) -> None:
+    # A lax int would turn true into 1 before the function's own checks see it
+    with patch.object(fineract_client, "execute_post") as post:
+        with pytest.raises(ValidationError):
+            close_group.invoke(arguments)
+    post.assert_not_called()
 
 
 def test_fineract_refusal_surfaces_as_an_error_not_a_success() -> None:

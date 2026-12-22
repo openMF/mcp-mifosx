@@ -280,7 +280,7 @@ def activate_group(group_id: int):
     return handle_response(groups.activate_group.func(group_id=group_id))
 
 @app.post("/api/groups/{group_id}/close", tags=["Groups"])
-def close_group(group_id: int, payload: GroupClose):
+def close_group(group_id: int, payload: GroupClose) -> dict:
     return handle_response(groups.close_group.func(group_id=group_id, closure_reason_id=payload.closure_reason_id))
 
 @app.post("/api/groups/{group_id}/members/{client_id}", tags=["Groups"])
