@@ -43,6 +43,7 @@ from tools.domains.documents import (
 from tools.domains.groups import (
     activate_group,
     add_group_member,
+    close_group,
     create_center,
     get_center,
     list_centers,
@@ -100,7 +101,7 @@ class DomainRegistry:
                 validate_capture_quality, upload_client_document, verify_client_details
             ],
             "groups": [
-                list_groups, activate_group, add_group_member,
+                list_groups, activate_group, close_group, add_group_member,
                 list_centers, get_center, create_center
             ],
             "loans": [
