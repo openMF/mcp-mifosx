@@ -6,7 +6,6 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 
-import { tasks as intakeTasks } from "../src/jobs/intake.mjs";
 import { loadDefinitions } from "../src/setup.mjs";
 import {
   conductorWorker, context, drainSeconds, inFlight, RESULT_SECONDS, SDK_CALL_SECONDS, timeLimits,
@@ -53,21 +52,21 @@ test("a task without input state gets an empty one", async () => {
 });
 
 test("LOS calls that together outlast the task's time limit are cut at it", async () => {
-  // Intake makes up to five LOS calls; at 300 ms each they take 1.5 s, and
-  // the limit here is 0.7 s
+  // Five LOS calls in a row; at 300 ms each they take 1.5 s, and the limit here is 0.7 s
+  const fiveReads = async (state, { los }) => {
+    for (let i = 0; i < 5; i++) await los.get("/opportunities");
+    return state;
+  };
   const env = { LOS_URL: slowLos.url, LOS_TOKEN: "t" };
-  const worker = conductorWorker("intake_opportunity", intakeTasks.intake_opportunity,
-    (signal) => context(["los"], env, signal), { timeoutSeconds: 0.7 });
+  const worker = conductorWorker("five_reads", fiveReads, (signal) => context(["los"], env, signal), { timeoutSeconds: 0.7 });
   slowLos.requests.length = 0;
   const started = Date.now();
-  const result = await worker.execute({ taskId: "t", workflowInstanceId: "wf",
-    inputData: { state: { data: { channel: "web", external_id: "x", phone: "+525512345678", national_id: "LOPA800101MDFRRN09" } } } });
+  const result = await worker.execute({ taskId: "t", workflowInstanceId: "wf", inputData: { state: { data: {} } } });
   const took = Date.now() - started;
   assert.equal(result.status, "FAILED");
-  assert.equal(result.reasonForIncompletion, "intake_opportunity ran past its time limit of 0.7 s");
+  assert.equal(result.reasonForIncompletion, "five_reads ran past its time limit of 0.7 s");
   assert.ok(took >= 650 && took < 1000, `cut at the limit, not after every call (${took} ms)`);
   assert.ok(slowLos.requests.length <= 3, `no call after the deadline (${slowLos.requests.length} made)`);
-  assert.ok(!slowLos.requests.some((r) => r.method === "POST"), "the lead was never created");
 });
 
 test("on stop, the worker waits for tasks in flight until Conductor has their results", async () => {

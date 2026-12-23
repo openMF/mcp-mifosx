@@ -44,6 +44,7 @@ func (r *Registry) RegisterBulkTools() {
 		)
 
 		def := d
+		hasPathID := strings.Contains(def.EndpointURL, "%v")
 		r.Server.AddTool(tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 
 			args, ok := req.Params.Arguments.(map[string]interface{})
@@ -74,7 +75,7 @@ func (r *Registry) RegisterBulkTools() {
 					queryParams := make(map[string]string)
 					bodyParams := make(map[string]interface{})
 
-					if strings.Contains(endpoint, "%v") {
+					if hasPathID {
 						idVal := p["clientId"]
 						if idVal == nil {
 							idVal = p["loanId"]
@@ -97,7 +98,9 @@ func (r *Registry) RegisterBulkTools() {
 						}
 					} else {
 						for k, v := range p {
-							if k == "clientId" || k == "loanId" || k == "savingsId" || k == "groupId" {
+							// Collection endpoints need identifiers in the body, such as the
+							// owner of a new savings account.
+							if hasPathID && (k == "clientId" || k == "loanId" || k == "savingsId" || k == "groupId") {
 								continue
 							}
 							bodyParams[k] = v
