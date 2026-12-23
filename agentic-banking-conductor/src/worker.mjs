@@ -18,6 +18,11 @@
 //                              Fineract and this workflow's service user (a job that needs it)
 //   FINERACT_TENANT (default), FINERACT_OFFICE_ID (1), FINERACT_PRODUCT_SHORT_NAME (AGPL)
 //   FINERACT_SKIP_TLS_VERIFY   true for the sandbox's self-signed certificate (Fineract calls only)
+//   OLLAMA_URL, OLLAMA_VISION_MODEL
+//                              the vision model's server and name (identity), no key
+//   AGENT_DECISION_URL, AGENT_DECISION_TOKEN
+//                              the decision agent's runner and its token (assessment);
+//                              without them the job lets the rules decide
 //   WORKER_CONCURRENCY         tasks of each type run at a time (default 2)
 //   WORKER_POLL_INTERVAL_MS    between polls when idle (default 500)
 //   WORKER_DRAIN_SECONDS       on stop, how long to wait for work in flight
@@ -32,7 +37,7 @@
 // be lost, after a finished job: the workflow then fails and is asked again.
 import { createConductorClient, TaskManager } from "@io-orkes/conductor-javascript";
 
-import { bearerClient, fineractClient } from "./http.mjs";
+import { bearerClient, client, fineractClient } from "./http.mjs";
 import { loadDefinitions } from "./setup.mjs";
 
 const NAME = /^[a-z]+$/;
@@ -72,6 +77,14 @@ export const CLIENTS = {
     skipTlsVerify: env.FINERACT_SKIP_TLS_VERIFY === "true",
     signal,
   }),
+  // What the OpenFn jobs read from the "ollama" credential: the server and the vision model
+  ollama: (env, signal) => Object.assign(client(required(env, "OLLAMA_URL"), { signal }),
+    { visionModel: required(env, "OLLAMA_VISION_MODEL") }),
+  // The "agent-decision" credential: { url, token }. Optional, as for the OpenFn
+  // job: without it the rules decide. The job sends the token itself (its
+  // Authorization header), so the client adds none
+  agent: (env, signal) => Object.assign(env.AGENT_DECISION_URL ? client(env.AGENT_DECISION_URL, { signal }) : {},
+    { url: env.AGENT_DECISION_URL || "", token: env.AGENT_DECISION_TOKEN || "" }),
 };
 
 /** The context a job's task gets: the clients it needs, and nothing else, bound to the task's deadline. */

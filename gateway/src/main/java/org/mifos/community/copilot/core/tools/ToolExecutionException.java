@@ -23,6 +23,14 @@ public class ToolExecutionException extends Exception {
         this.indeterminate = indeterminate;
     }
 
+    /** The operation could not be prepared for dispatch. */
+    public static final class PreparationFailure extends ToolExecutionException {
+        public PreparationFailure(RuntimeException cause) {
+            super(cause.getMessage() == null ? "The request could not be prepared." : cause.getMessage(),
+                    0, cause);
+        }
+    }
+
     /** Fineract HTTP status, or 0 when the call never reached Fineract. */
     public int statusCode() {
         return statusCode;

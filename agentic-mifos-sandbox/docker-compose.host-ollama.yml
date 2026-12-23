@@ -8,6 +8,9 @@
 services:
   lightning-worker:
     networks: [host-ollama]
+  # The Conductor identity workflow's worker (--profile conductor) calls it too
+  conductor-identity:
+    networks: [host-ollama]
 
 networks:
   host-ollama: {}

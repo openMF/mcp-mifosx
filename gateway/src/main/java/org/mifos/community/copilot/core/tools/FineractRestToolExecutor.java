@@ -144,35 +144,42 @@ public final class FineractRestToolExecutor implements ToolExecutor {
             throw new ToolExecutionException("Tool has no REST mapping: " + tool.name(), 0, null);
         }
 
-        String today = businessDate(context);
-        // Normalised first, so what executes is exactly what the card showed. The office is
-        // worked out from the officer's own credential before anything else is resolved.
-        Map<String, Object> effective = withComputed(tool,
-                withDefaults(tool, withOffice(tool, normalizeArguments(tool, args, context), context), context));
-        String path = substitutePath(rest.path(), effective, today);
-        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(url(path)))
-                .timeout(Duration.ofSeconds(30))
-                .header("Accept", "application/json")
-                .header("Authorization", context.authorizationHeader())
-                .header("Fineract-Platform-TenantId", context.tenantId())
-                .header("X-Correlation-Id", context.correlationId());
-        if (idempotencyKey != null && !idempotencyKey.isBlank()) {
-            // Fineract's CommandSource dedups on this natively, so approved writes are exactly-once.
-            builder.header("Idempotency-Key", idempotencyKey);
-        }
+        HttpRequest request;
+        Map<String, Object> effective;
+        try {
+            String today = businessDate(context);
+            // Normalised first, so what executes is exactly what the card showed. The office is
+            // worked out from the officer's own credential before anything else is resolved.
+            effective = withComputed(tool,
+                    withDefaults(tool, withOffice(tool, normalizeArguments(tool, args, context), context), context));
+            String path = substitutePath(rest.path(), effective, today);
+            HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(url(path)))
+                    .timeout(Duration.ofSeconds(30))
+                    .header("Accept", "application/json")
+                    .header("Authorization", context.authorizationHeader())
+                    .header("Fineract-Platform-TenantId", context.tenantId())
+                    .header("X-Correlation-Id", context.correlationId());
+            if (idempotencyKey != null && !idempotencyKey.isBlank()) {
+                // Fineract's CommandSource dedups on this natively, so approved writes are exactly-once.
+                builder.header("Idempotency-Key", idempotencyKey);
+            }
 
-        if ("GET".equalsIgnoreCase(rest.method())) {
-            builder.GET();
-        } else {
-            String body = buildBody(rest.bodyTemplate(), effective, today, context.session());
-            builder.method(rest.method().toUpperCase(Locale.ROOT),
-                    HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8));
-            builder.header("Content-Type", "application/json");
+            if ("GET".equalsIgnoreCase(rest.method())) {
+                builder.GET();
+            } else {
+                String body = buildBody(rest.bodyTemplate(), effective, today, context.session());
+                builder.method(rest.method().toUpperCase(Locale.ROOT),
+                        HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8));
+                builder.header("Content-Type", "application/json");
+            }
+            request = builder.build();
+        } catch (RuntimeException e) {
+            throw new ToolExecutionException.PreparationFailure(e);
         }
 
         HttpResponse<String> response;
         try {
-            response = http.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+            response = http.send(request, HttpResponse.BodyHandlers.ofString());
         } catch (java.net.http.HttpConnectTimeoutException e) {
             // Never got a connection, so nothing was sent and nothing can have run. This is a
             // definite failure, and saying "we are not sure" would be its own kind of wrong.
