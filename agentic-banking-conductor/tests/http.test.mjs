@@ -12,7 +12,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 
-import { bearerClient, client, fineractClient, HttpError } from "../src/http.mjs";
+import { Agent, fetch as undiciFetch } from "undici";
+
+import { bearerClient, client, fineractClient, HttpError, TRANSPORT_TIMEOUTS } from "../src/http.mjs";
 import { stub } from "./stub.mjs";
 
 let service;
@@ -35,6 +37,18 @@ test("a path is appended to the base URL's own path, with its query, as language
   const [request] = service.requests.slice(-1);
   assert.equal(request.path, "/fineract-provider/api/v1/clients/5");
   assert.deepEqual(request.query, { command: "activate", extra: "x" });
+});
+
+test("undici's own 300 s timeouts are off: a request ends at its own limit, as with language-http", async () => {
+  // A vision model's read answers, headers included, after up to 9 minutes
+  assert.deepEqual(TRANSPORT_TIMEOUTS, { headersTimeout: 0, bodyTimeout: 0 });
+  let sent;
+  const api = client(service.url, { fetchImpl: (url, init) => {
+    sent = init;
+    return undiciFetch(url, init);
+  } });
+  await api.get("/anything");
+  assert.ok(sent.dispatcher instanceof Agent, "the client's own agent, not the global one with its 300 s defaults");
 });
 
 test("a Buffer or string body is sent as it is, with its own content type; anything else as JSON", async () => {

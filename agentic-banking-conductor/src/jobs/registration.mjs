@@ -16,28 +16,89 @@
 /** What the workflow's tasks need from the worker's environment. */
 export const needs = ["los", "fineract"];
 
+// Two names are the same as the identity check compares them (identity.mjs):
+// accents, case, punctuation and word order aside, every word of the shorter
+// is in the longer (a second surname may be missing), with at least two words.
+const nameWords = (s) => (s || "").normalize("NFD").replace(/[̀-ͯ]/g, "")
+  .toUpperCase().replace(/[^A-Z ]/g, " ").split(/\s+/).filter(Boolean);
+const sameName = (a, b) => {
+  const [shorter, longer] = [nameWords(a), nameWords(b)].sort((x, y) => x.length - y.length);
+  return shorter.length >= 2 && shorter.every((word) => longer.includes(word));
+};
+
+// Releases registration's claim when a run stops before the LOS records it,
+// with the reason. Best effort: a claim that is not released expires.
+async function release(los, opportunityId, claimId, reasonCode) {
+  try {
+    await los.request("DELETE", `/opportunities/${opportunityId}/registration/claim/${claimId}`, { query: { reason_code: reasonCode } });
+  } catch (_) {
+    // It expires on its own (LOS_REGISTRATION_CLAIM_SECONDS)
+  }
+}
+
+// Keeps registration's claim when a run fails once its loan application may
+// exist in Fineract: the opportunity stays held, but a run asked again may claim
+// it, reuse the loan and record it. Best effort: a claim that is not kept still
+// runs, and refuses a rerun until it expires.
+async function keep(los, opportunityId, claimId, reasonCode) {
+  try {
+    await los.post(`/opportunities/${opportunityId}/registration/claim/${claimId}/keep`, undefined, { query: { reason_code: reasonCode } });
+  } catch (_) {
+    // It expires on its own (LOS_REGISTRATION_CLAIM_SECONDS)
+  }
+}
+
 // An officer asks for a qualified opportunity to be registered in Fineract:
 // { "opportunity_id": "<id in the LOS>" }. Three tasks, as the OpenFn jobs:
-// this one reads the opportunity, its documents and events from the LOS and
-// checks it; the next creates the client, the loan application and a note in
-// Fineract; the last records the Fineract ids in the LOS. The loan is never
-// approved: that is Credit's, in Fineract. The LOS's registration token may
-// read an opportunity, its documents and events, and register it; nothing else.
+// this one claims the opportunity in the LOS, then reads it, its documents and
+// events and checks it; the next creates the client, the loan application and
+// a note in Fineract; the last records the Fineract ids in the LOS. The loan is
+// never approved: that is Credit's, in Fineract. The LOS's registration token
+// may read an opportunity, its documents and events, claim it and register it;
+// nothing else.
 async function readAndCheck(state, { los }) {
   const id = (state.data || {}).opportunity_id;
   const done = (decision, extra = {}) => ({ result: { decision, opportunityId: id, reasons: [], ...extra } });
   if (typeof id !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
     return done("invalid", { reasons: [{ code: "unknown_opportunity", detail: "opportunity_id must be the id of an opportunity in the LOS" }] });
   }
-  let opportunity;
+  // The claim first: until the LOS records the registration or the claim is
+  // released, the officer can neither move the opportunity nor change what the
+  // registration compares, so nothing it writes in Fineract is left there for
+  // an opportunity the LOS then refuses to register. Everything below reads the
+  // opportunity under the claim. One run registers at a time: while another
+  // run's claim runs, the LOS refuses this one, and nothing is written.
+  let claimed;
   try {
-    opportunity = (await los.get(`/opportunities/${id}`)).data;
+    claimed = (await los.post(`/opportunities/${id}/registration/claim`)).data;
   } catch (e) {
     if (e.statusCode === 404) return done("invalid", { reasons: [{ code: "unknown_opportunity", detail: `no opportunity ${id}` }] });
+    if (e.statusCode !== 409) throw e;
+    // Only a qualified opportunity is claimed: one still qualified is another run's
+    const now = (await los.get(`/opportunities/${id}`)).data;
+    if (now.stage === "qualified") {
+      const detail = (e.body && e.body.detail) || e.message;
+      return done("in_progress", { externalId: now.external_id, stage: now.stage, reasons: [{ code: "in_progress", detail }] });
+    }
+    return done("not_qualified", { externalId: now.external_id, stage: now.stage });
+  }
+  // A read that fails under the claim releases it, then fails the task
+  try {
+    return await checkUnderClaim(los, id, claimed, done);
+  } catch (e) {
+    await release(los, id, claimed.claim_id, "error");
     throw e;
   }
-  const stop = (decision, reasons) => done(decision, { externalId: opportunity.external_id, stage: opportunity.stage, reasons });
-  if (opportunity.stage !== "qualified") return stop("not_qualified", []);
+}
+
+// readAndCheck's checks, under the claim: a stop releases it, with its decision.
+async function checkUnderClaim(los, id, claimed, done) {
+  const opportunity = claimed.opportunity;
+  const claimId = claimed.claim_id;
+  const stop = async (decision, reasons) => {
+    await release(los, id, claimId, decision);
+    return done(decision, { externalId: opportunity.external_id, stage: opportunity.stage, reasons });
+  };
 
   // What a loan application needs (the eligibility rules checked these,
   // but the opportunity may have been edited since)
@@ -57,6 +118,10 @@ async function readAndCheck(state, { los }) {
   const read = document.extracted || {};
   if (read.curpClave !== opportunity.national_id) {
     return stop("identity_not_checked", [{ code: "identity_not_checked", detail: "the CURP changed since the document was checked" }]);
+  }
+  // The LOS keeps a document valid when the name is edited afterwards
+  if (!sameName(read.fullName, opportunity.full_name)) {
+    return stop("identity_not_checked", [{ code: "identity_not_checked", detail: "the name changed since the document was checked" }]);
   }
 
   // A note for Credit, from the LOS
@@ -78,18 +143,44 @@ async function readAndCheck(state, { los }) {
   // The document the identity check found valid, for the client's documents:
   // its id only (the next task fetches the image), never the image itself
   return { opportunity, note, document: { id: document.id, contentType: document.content_type, curp: read.curpClave,
-    checkedOn: day(document.checked_at) } };
+    checkedOn: day(document.checked_at) }, claimId };
 }
 
 // The client (external ID: the CURP), its identity document (the CURP image the
 // identity check found valid), the loan application (external ID: the
 // opportunity's) and a note for Credit, in that order. A rerun reuses what
-// exists, so a run that stopped half way can be asked again; anything that
-// does not match (a closed client, a loan that differs, a mobile number another
-// client has) goes to a person (needs_review) and nothing more is created.
-// Never approves: agent-registration may not (fineract-rbac.json).
-async function registerInFineract(state, { los, fineract }) {
+// exists, so a run that stopped half way can be asked again. What exists is
+// checked before anything is written: anything that does not match (a closed
+// client, a client with another name, a loan that differs or is another
+// client's, a mobile number another client has) goes to a person
+// (needs_review), and nothing is created or changed in Fineract.
+// Never approves: agent-registration may not (fineract-rbac.json). A run that
+// stops here releases the LOS's claim first. One that fails releases it only
+// while no loan application can exist for the opportunity: once one may (it
+// was found, or its request was sent), it keeps the claim, which holds the
+// opportunity until it expires, so it cannot be discarded with the loan pending
+// in Fineract. A rerun meanwhile may claim it, reuse the loan and record it.
+async function registerInFineract(state, ctx) {
   if (state.result) return state;
+  const { opportunity, claimId } = state;
+  const progress = { loanMayExist: false };
+  let written;
+  try {
+    written = await writeToFineract(state, ctx, progress);
+  } catch (e) {
+    if (progress.loanMayExist) await keep(ctx.los, opportunity.id, claimId, "error");
+    else await release(ctx.los, opportunity.id, claimId, "error");
+    throw e;
+  }
+  if (written.result) {
+    await release(ctx.los, opportunity.id, claimId, written.result.decision);
+    return written;
+  }
+  // The claim stays: recording the registration, in the last task, ends it
+  return written;
+}
+
+async function writeToFineract(state, { los, fineract }, progress) {
   const cfg = await fineract.settings();
   const { opportunity, note, document } = state;
   // The image, from the LOS, before anything is created in Fineract (as the
@@ -161,17 +252,45 @@ async function registerInFineract(state, { los, fineract }) {
   }
   if (reasons.length) return stop("invalid", reasons);
 
-  // The client, by CURP: a returning applicant's is reused
+  // The client, by CURP: a returning applicant's is reused while it is active
+  // (or pending, activated below) and has the opportunity's name. A name that
+  // differs goes to a person, who compares the two; the detail names the
+  // client by account only, as the names stay in Fineract and the LOS.
   const clientPath = `/clients/external-id/${encodeURIComponent(opportunity.national_id)}`;
   const client = await find(clientPath);
-  let clientId;
+  const clientStatus = client && (client.status || {}).code;
   if (client) {
-    const status = (client.status || {}).code;
-    if (status === "clientStatusType.pending") {
-      await fineract.post(`/clients/${client.id}?command=activate`, { activationDate: today, ...dates }, opts);
-    } else if (status !== "clientStatusType.active") {
+    if (clientStatus !== "clientStatusType.pending" && clientStatus !== "clientStatusType.active") {
       return stop("needs_review", [{ code: "client_not_active",
         detail: `client ${client.accountNo} with this CURP is ${String((client.status || {}).value).toLowerCase()}` }]);
+    }
+    const clientName = client.displayName || [client.firstname, client.middlename, client.lastname].filter(Boolean).join(" ");
+    if (!sameName(clientName, opportunity.full_name)) {
+      return stop("needs_review", [{ code: "client_name_mismatch",
+        detail: `client ${client.accountNo} with this CURP has another name in Fineract` }]);
+    }
+  }
+
+  // The loan application, by the opportunity's external ID: reused only
+  // while it still is this opportunity's application, of the client found by
+  // CURP (with no client found, it is another client's)
+  const loan = await find(`/loans/external-id/${encodeURIComponent(opportunity.external_id)}`);
+  if (loan) {
+    const loanStatus = loan.status || {};
+    const open = loanStatus.pendingApproval || loanStatus.waitingForDisbursal || loanStatus.active;
+    if (!client || loan.clientId !== client.id || Number(loan.principal) !== amount || loan.numberOfRepayments !== term || !open) {
+      return stop("needs_review", [{ code: "loan_conflict",
+        detail: `loan ${loan.accountNo} with this external ID is ${String(loanStatus.value).toLowerCase()}, principal ${loan.principal}, ${loan.numberOfRepayments} repayments, client ${loan.clientId}` }]);
+    }
+    // An earlier run's loan, not recorded yet: from here a failure keeps the claim
+    progress.loanMayExist = true;
+  }
+
+  // Everything checked: the client, activated or created
+  let clientId;
+  if (client) {
+    if (clientStatus === "clientStatusType.pending") {
+      await fineract.post(`/clients/${client.id}?command=activate`, { activationDate: today, ...dates }, opts);
     }
     clientId = client.id;
   } else {
@@ -223,17 +342,10 @@ async function registerInFineract(state, { los, fineract }) {
       { headers: { ...opts.headers, "Content-Type": `multipart/form-data; boundary=${boundary}` } });
   }
 
-  // The loan application, by the opportunity's external ID: reused only
-  // while it still is this opportunity's application
-  const loan = await find(`/loans/external-id/${encodeURIComponent(opportunity.external_id)}`);
+  // The loan application: the one checked above, or a new one
   let loanId;
+  progress.loanMayExist = true;
   if (loan) {
-    const loanStatus = loan.status || {};
-    const open = loanStatus.pendingApproval || loanStatus.waitingForDisbursal || loanStatus.active;
-    if (loan.clientId !== clientId || Number(loan.principal) !== amount || loan.numberOfRepayments !== term || !open) {
-      return stop("needs_review", [{ code: "loan_conflict",
-        detail: `loan ${loan.accountNo} with this external ID is ${String(loanStatus.value).toLowerCase()}, principal ${loan.principal}, ${loan.numberOfRepayments} repayments, client ${loan.clientId}` }]);
-    }
     loanId = loan.id;
   } else {
     loanId = (await fineract.post("/loans", {
@@ -265,14 +377,17 @@ async function registerInFineract(state, { los, fineract }) {
   if (!notes.some((n) => String(n.note || "").startsWith(marker))) {
     await fineract.post(`/loans/${loanId}/notes`, { note }, opts);
   }
-  return { opportunity, clientId, loanId };
+  return { opportunity, clientId, loanId, claimId: state.claimId };
 }
 
 // Moves the opportunity to registered with the Fineract ids, sending the
-// fields the application was made from: the LOS refuses (409) if any changed
-// since the first task read them, and the task fails; asked again, the loan
-// check above sends it to a person. The same ids again change nothing, so a
-// rerun after a lost reply is safe.
+// fields the application was made from, which also ends the claim. Under the
+// claim they cannot have changed; the LOS still refuses (409) if they did (a
+// claim that expired), and the task fails; asked again, the loan check above
+// sends it to a person. The same ids again change nothing, so a rerun after a
+// lost reply is safe. A recording that fails keeps the claim: the loan is in
+// Fineract, so the opportunity must not move until a rerun records it, or the
+// claim expires.
 async function recordRegistration(state, { los, log }) {
   if (state.result) {
     // The decision and reason codes only: a reason's detail can hold the
@@ -280,11 +395,17 @@ async function recordRegistration(state, { los, log }) {
     log("registration", state.result.decision, (state.result.reasons || []).map((r) => r.code).join(",") || "-");
     return state.result;
   }
-  const { opportunity, clientId, loanId } = state;
+  const { opportunity, clientId, loanId, claimId } = state;
   const compared = {};
   for (const key of ["national_id", "full_name", "requested_amount", "currency", "term_months"]) compared[key] = opportunity[key];
-  const registered = (await los.post(`/opportunities/${opportunity.id}/registration`,
-    { fineract_client_id: clientId, fineract_loan_id: loanId, compared })).data;
+  let registered;
+  try {
+    registered = (await los.post(`/opportunities/${opportunity.id}/registration`,
+      { fineract_client_id: clientId, fineract_loan_id: loanId, compared })).data;
+  } catch (e) {
+    await keep(los, opportunity.id, claimId, "error");
+    throw e;
+  }
   log("registration", opportunity.external_id, "client", clientId, "loan", loanId);
   return { decision: "registered", opportunityId: opportunity.id, externalId: opportunity.external_id,
     stage: registered.stage, clientId, loanId, reasons: [] };

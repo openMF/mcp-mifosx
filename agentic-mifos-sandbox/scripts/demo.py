@@ -14,12 +14,16 @@ the sandbox up (docker compose --profile ollama up -d --wait):
     python3 scripts/demo.py --fast          the officer records the identity checks:
                                             no vision model, about a minute
     python3 scripts/demo.py --pause         wait for Enter before each step
+    python3 scripts/demo.py --engine conductor
+                                            the same run on Conductor OSS, through its
+                                            entry (the conductor profile up as well)
     python3 scripts/demo.py --check-config  only check the configuration the demo needs
 
-It calls the published ports only (the LOS, Lightning's webhooks, and Fineract
-through the web app, read only), takes its keys and tokens from .env as
-Compose resolves them, without printing them, and never starts or stops a
-service. Every run makes new
+It calls the published ports only (the LOS, Lightning's webhooks or
+Conductor's entry, and Fineract through the web app, read only), takes its
+keys and tokens from .env as Compose resolves them, without printing them, and
+never starts or stops a service. Each step shows how long it took, and the end
+the total, so runs on the two engines can be compared. Every run makes new
 fictitious applicants (CURPs starting with PRUE), so runs do not collide.
 Exit status: 0 when every step had its expected outcome, 1 otherwise.
 """
@@ -42,7 +46,19 @@ from pathlib import Path
 SANDBOX = Path(__file__).resolve().parent.parent
 GENERATOR = Path(__file__).resolve().parent / "demo_constancia.py"
 # Published ports, by service and container port
-PORTS = {"los": 8000, "lightning": 4000, "web-app": 8080}
+PORTS = {"los": 8000, "lightning": 4000, "web-app": 8080, "conductor": 5000}
+# The workflow engines the demo can drive. Each is reached on its published
+# port (`port`), as `door` (Lightning's webhooks, Conductor's entry), and shows
+# each run in its own UI; `services` must run, besides REQUIRED.
+ENGINES = {
+    "openfn": {"name": "OpenFn", "ui": "Lightning", "port": "lightning", "door": "webhook", "profiles": ("ollama",),
+               "services": ("lightning", "lightning-worker")},
+    "conductor": {"name": "Conductor", "ui": "Conductor", "port": "conductor", "door": "entry", "profiles": ("ollama", "conductor"),
+                  "services": ("conductor", "conductor-entry", "conductor-intake", "conductor-eligibility",
+                               "conductor-identity", "conductor-assessment", "conductor-registration")},
+}
+# Lightning's webhooks, by the setting that holds each one's trigger id;
+# Conductor's entry takes the workflow's name instead (/i/<name>)
 TRIGGERS = {
     "intake": "OPENFN_TRIGGER_OPPORTUNITY_INTAKE",
     "eligibility": "OPENFN_TRIGGER_OPPORTUNITY_ELIGIBILITY",
@@ -57,13 +73,20 @@ SECRETS = {
     "OPENFN_OFFICER_API_KEY": ("lightning-webhook-auth", "OPENFN_OFFICER_API_KEY"),
     "FINERACT_ADMIN_PASSWORD": ("bootstrap", "FINERACT_PASSWORD"),
 }
+# On Conductor, the same keys, as its entry gets them
+CONDUCTOR_KEYS = {
+    "OPENFN_INTAKE_API_KEY": ("conductor-entry", "ENTRY_INTAKE_API_KEY"),
+    "OPENFN_OFFICER_API_KEY": ("conductor-entry", "ENTRY_OFFICER_API_KEY"),
+}
+# Where each engine's identity workflow gets the vision model's settings
+VISION_SETTINGS = {"openfn": "bootstrap", "conductor": "conductor-identity"}
 # The sandbox's own Ollama server; OLLAMA_URL in .env may point at another one
 LOCAL_OLLAMA = "http://ollama:11434"
 NAME = "Ana Demo Ficticia"
 IDENTITY_TIMEOUT = 600  # the identity workflow's own limit for the vision model is 9 minutes
 ASSESSMENT_TIMEOUT = 360  # the decision agent may take up to 260 s
 STEPS = 8
-REQUIRED = ("fineract", "web-app", "lightning", "lightning-worker", "los")
+REQUIRED = ("fineract", "web-app", "los")
 
 
 class Failed(Exception):
@@ -72,9 +95,11 @@ class Failed(Exception):
 
 # Configuration ---------------------------------------------------------------
 
-def compose(*args: str, **kwargs) -> subprocess.CompletedProcess:
+def compose(*args: str, engine: str = "openfn", **kwargs) -> subprocess.CompletedProcess:
+    """docker compose with the engine's profiles: Conductor's services exist only with its own."""
+    profiles = [flag for profile in ENGINES[engine]["profiles"] for flag in ("--profile", profile)]
     try:
-        return subprocess.run(["docker", "compose", "--profile", "ollama", *args], cwd=SANDBOX, check=False,
+        return subprocess.run(["docker", "compose", *profiles, *args], cwd=SANDBOX, check=False,
                               capture_output=True, timeout=kwargs.pop("timeout", 120), **kwargs)
     except FileNotFoundError:
         raise Failed("docker is not installed, or not on the PATH") from None
@@ -82,38 +107,44 @@ def compose(*args: str, **kwargs) -> subprocess.CompletedProcess:
         raise Failed(f"docker compose {args[0]} did not finish in time") from None
 
 
-def load_config() -> dict:
-    """Ports, webhook triggers, settings, keys and tokens from `docker compose
-    config`, so they are what the services get from .env (overrides, quoting
-    and inline comments included). Raises Failed with every gap."""
+def load_config(engine: str = "openfn") -> dict:
+    """Ports, the engine's ways in, settings, keys and tokens from `docker
+    compose config`, so they are what the services get from .env (overrides,
+    quoting and inline comments included). Raises Failed with every gap."""
     if not (SANDBOX / ".env").exists():
         raise Failed("no .env: run ./scripts/gen-secrets.sh")
-    result = compose("config", "--format", "json", text=True)
+    result = compose("config", "--format", "json", engine=engine, text=True)
     if result.returncode:
         raise Failed("docker compose config failed: " + "\n".join(result.stderr.strip().splitlines()[:3]))
     services = json.loads(result.stdout)["services"]
     problems = []
     ports = {}
-    for service, target in PORTS.items():
+    for service in ("los", "web-app", ENGINES[engine]["port"]):
+        target = PORTS[service]
         published = [p.get("published") for p in services.get(service, {}).get("ports", []) if int(p["target"]) == target]
         if published and published[0]:
             ports[service] = int(published[0])
         else:
             problems.append(f"no published port {target} for {service}")
     bootstrap = services.get("bootstrap", {}).get("environment") or {}
-    triggers = {name: bootstrap.get(variable) for name, variable in TRIGGERS.items()}
-    problems += [f"no {TRIGGERS[name]} in the bootstrap's environment" for name, value in triggers.items() if not value]
+    if engine == "openfn":
+        paths = {name: bootstrap.get(variable) for name, variable in TRIGGERS.items()}
+        problems += [f"no {TRIGGERS[name]} in the bootstrap's environment" for name, value in paths.items() if not value]
+    else:
+        paths = {name: name for name in TRIGGERS}
     if "mcp-decision" not in services:
         problems.append("no mcp-decision service: the constancia is drawn in its image")
+    sources = {**SECRETS, **(CONDUCTOR_KEYS if engine == "conductor" else {})}
     secrets = {key: (services.get(service, {}).get("environment") or {}).get(variable)
-               for key, (service, variable) in SECRETS.items()}
+               for key, (service, variable) in sources.items()}
     problems += [f"{key} has no value (run ./scripts/gen-secrets.sh)" for key, value in secrets.items() if not value]
     if problems:
         raise Failed("; ".join(problems))
-    return {"ports": ports, "triggers": triggers, "secrets": secrets,
+    vision = services.get(VISION_SETTINGS[engine], {}).get("environment") or {}
+    return {"engine": engine, "ports": ports, "paths": paths, "secrets": secrets,
             "admin": bootstrap.get("FINERACT_USERNAME") or "mifos",
-            "vision_model": bootstrap.get("OLLAMA_VISION_MODEL") or "the vision model",
-            "ollama_url": bootstrap.get("OLLAMA_URL") or LOCAL_OLLAMA}
+            "vision_model": vision.get("OLLAMA_VISION_MODEL") or "the vision model",
+            "ollama_url": vision.get("OLLAMA_URL") or LOCAL_OLLAMA}
 
 
 def vision_server(config: dict) -> str:
@@ -134,18 +165,23 @@ def local_ollama(config: dict) -> bool:
     return urllib.parse.urlsplit(config["ollama_url"]).hostname == "ollama"
 
 
+def start_command(engine: str) -> str:
+    return "docker compose " + " ".join(f"--profile {p}" for p in ENGINES[engine]["profiles"]) + " up -d --wait"
+
+
 def preflight(config: dict, fast: bool, running: set) -> None:
-    """The services the demo needs; the local Ollama only when the workflows use it."""
-    stopped = [service for service in REQUIRED if service not in running]
+    """The services the demo needs, the engine's included; the local Ollama only when the workflows use it."""
+    engine = config["engine"]
+    stopped = [service for service in REQUIRED + ENGINES[engine]["services"] if service not in running]
     if stopped:
-        raise Failed(f"not running: {', '.join(stopped)}. Start the sandbox: docker compose --profile ollama up -d --wait")
+        raise Failed(f"not running: {', '.join(stopped)}. Start the sandbox: {start_command(engine)}")
     if not fast and local_ollama(config) and "ollama" not in running:
-        raise Failed("the vision model needs the ollama profile: docker compose --profile ollama up -d --wait"
+        raise Failed(f"the vision model needs the ollama profile: {start_command(engine)}"
                      " (or set OLLAMA_URL to your Ollama server, or use --fast)")
 
 
-def running_services() -> set:
-    result = compose("ps", "--status", "running", "--services", text=True)
+def running_services(engine: str = "openfn") -> set:
+    result = compose("ps", "--status", "running", "--services", engine=engine, text=True)
     return set(result.stdout.split()) if result.returncode == 0 else set()
 
 
@@ -175,25 +211,37 @@ class Screen:
         self.tty = sys.stdout.isatty()
         self.pause = pause
         self.current = ""
+        self.started = None  # when the current step began, after any wait for Enter
+        self.times = []  # (step, seconds) for each step finished
 
     def bold(self, text: str) -> str:
         return f"\033[1m{text}\033[0m" if self.tty else text
 
     def heading(self, text: str) -> None:
+        self.finish()
         if self.pause:
             try:
                 input(f"\n{' ' * 6}(Enter for the next step) ")
             except EOFError:
                 self.pause = False
         self.current = text
+        self.started = time.monotonic()
         print("\n" + self.bold(text), flush=True)
+
+    def finish(self) -> None:
+        """Shows how long the current step took, from its heading to the next one's."""
+        if self.started is not None:
+            took = time.monotonic() - self.started
+            self.times.append((self.current, took))
+            self.line(f"took {duration(took)}")
+            self.started = None
 
     @staticmethod
     def line(text: str = "") -> None:
         print(" " * 6 + text, flush=True)
 
     def wait(self, label: str, ready, timeout: int):
-        """Calls ready() every few seconds until it returns something; shows the time waited."""
+        """Calls ready() every second until it returns something; shows the time waited."""
         start = time.monotonic()
         if not self.tty:
             self.line(f"{label} (up to {timeout // 60} min)...")
@@ -210,11 +258,16 @@ class Screen:
                 raise Failed(f"no result after {timeout // 60} minutes")
             if self.tty:
                 print(f"\r{' ' * 6}{label}... {clock(elapsed)}", end="", flush=True)
-            time.sleep(3)
+            time.sleep(1)  # every second: the steps that answer at once are timed to the second
 
 
 def clock(seconds: float) -> str:
     return f"{int(seconds) // 60}:{int(seconds) % 60:02d}"
+
+
+def duration(seconds: float) -> str:
+    """A step's time: tenths of a second under a minute, as the engines differ there."""
+    return f"{seconds:.1f} s" if seconds < 60 else clock(seconds)
 
 
 def reasons_text(reasons) -> str:
@@ -229,11 +282,12 @@ class Demo:
         self.config = config
         self.args = args
         self.screen = Screen(args.pause)
+        self.engine = ENGINES[config["engine"]]
         self.los = f"http://127.0.0.1:{ports['los']}"
-        self.hooks = f"http://127.0.0.1:{ports['lightning']}/i/"
+        self.entry = f"http://127.0.0.1:{ports[self.engine['port']]}/i/"
         self.fineract_api = f"http://127.0.0.1:{ports['web-app']}/fineract-provider/api/v1"
         self.web_app = f"http://localhost:{ports['web-app']}"
-        self.lightning = f"http://localhost:{ports['lightning']}"
+        self.ui = f"http://localhost:{ports[self.engine['port']]}"
         # UTC, as the identity workflow dates its checks
         self.today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
         self.agent_running = False
@@ -261,33 +315,55 @@ class Demo:
         return answer
 
     def hook(self, name: str, body: dict, key: str) -> tuple[int, dict]:
+        """A workflow's way in: Lightning's webhook or Conductor's entry, with the same keys."""
         headers = {"x-api-key": self.config["secrets"][key], "Content-Type": "application/json"}
-        return call("POST", self.hooks + self.config["triggers"][name], body, headers, timeout=60)
+        return call("POST", self.entry + self.config["paths"][name], body, headers, timeout=60)
+
+    def run_page(self, run_id: str | None = None) -> str:
+        """Where a run is shown, with its log: Lightning's History, or the run's page in Conductor."""
+        if self.config["engine"] == "conductor":
+            return f"{self.ui}/execution/{run_id}" if run_id else f"{self.ui} -> Executions"
+        return f"{self.ui} -> History"
+
+    def show_run(self, workflow_id: str | None) -> None:
+        """On Conductor, the page of the workflow just asked. On OpenFn
+        nothing: its runs are found in Lightning's History."""
+        if workflow_id:
+            self.screen.line(f"workflow {workflow_id}: see {self.run_page(workflow_id)}")
 
     def after_run(self, name: str, status: int, answer: dict, wait_on_timeout: bool = False) -> dict | None:
-        """The result of a webhook that answers when its run has finished: Lightning
-        replies {"data": ..., "meta": {"state": ...}}, and HTTP 504 with
-        "error": "timeout" when the run outlasts its reply deadline (30 s), while
-        the run goes on. Returns None for that timeout when the caller can wait."""
+        """The result of a workflow that answers when its run has finished. Both
+        engines reply {"data": ..., "meta": {"state": ...}}, and HTTP 504 with
+        "error": "timeout" when the run outlasts the reply deadline (30 s),
+        while the run goes on; Conductor's entry adds the workflow's id in
+        "meta", and a failed run's reason. Returns None for that timeout when
+        the caller can wait."""
+        meta = answer.get("meta") or {}
+        page = self.run_page(meta.get("workflow_id"))
         if status == 504 and answer.get("error") == "timeout":
             if wait_on_timeout:
+                self.show_run(meta.get("workflow_id"))
                 return None
-            raise Failed(f"the {name} run did not finish within Lightning's reply deadline: see {self.lightning} -> History")
-        state = (answer.get("meta") or {}).get("state")
+            raise Failed(f"the {name} run did not finish within the {self.engine['door']}'s reply deadline: see {page}")
+        state = meta.get("state")
         if state and state != "success":
-            raise Failed(f"the {name} run ended {state} in Lightning: see {self.lightning} -> History for its log")
+            reason = f" ({meta['reason']})" if meta.get("reason") else ""
+            raise Failed(f"the {name} run ended {state} in {self.engine['ui']}{reason}: see {page} for its log")
         if not 200 <= status < 300:
-            raise Failed(f"the {name} webhook answered {status}: {answer}")
+            raise Failed(f"the {name} {self.engine['door']} answered {status}: {answer}")
+        self.show_run(meta.get("workflow_id"))
         return answer.get("data") or {}
 
     def officer_hook(self, name: str, opportunity_id: str) -> tuple[int, dict]:
         return self.hook(name, {"opportunity_id": opportunity_id}, "OPENFN_OFFICER_API_KEY")
 
     def started(self, name: str, opportunity_id: str) -> dict:
-        """A webhook that answers at once, with the work order it started."""
+        """A workflow that answers at once, with the run it started: Lightning's
+        work order, or Conductor's workflow."""
         status, answer = self.officer_hook(name, opportunity_id)
         if not 200 <= status < 300:
-            raise Failed(f"the {name} webhook answered {status}: {answer}")
+            raise Failed(f"the {name} {self.engine['door']} answered {status}: {answer}")
+        self.show_run(answer.get("workflow_id"))
         return answer
 
     def fineract(self, path: str):
@@ -350,7 +426,8 @@ class Demo:
 
     def vision_check(self, opportunity_id: str, document_id: str) -> dict:
         answer = self.started("identity", opportunity_id)
-        self.screen.line(f"work order {answer.get('work_order_id', '?')}: see Lightning ({self.lightning}) -> History")
+        if self.config["engine"] == "openfn":
+            self.screen.line(f"work order {answer.get('work_order_id', '?')}: see Lightning ({self.run_page()})")
 
         def checked():
             documents = self.los_ok("GET", f"/opportunities/{opportunity_id}/documents")["documents"]
@@ -437,8 +514,8 @@ class Demo:
 
         screen.heading(f"[{next(n)}/{STEPS}] Registration in Fineract, as agent-registration (which may not approve)")
         data = self.after_run("registration", *self.officer_hook("registration", opportunity_id), wait_on_timeout=True)
-        if data is None:  # Lightning stopped waiting for the run, which goes on: follow it in the LOS
-            screen.line("the webhook stopped waiting after 30 s; following the run in the LOS")
+        if data is None:  # the engine stopped waiting for the run, which goes on: follow it in the LOS
+            screen.line(f"the {self.engine['door']} stopped waiting after 30 s; following the run in the LOS")
             screen.wait("registering", lambda: self.stage(opportunity_id)["stage"] == "registered", 120)
             opportunity = self.stage(opportunity_id)
             data = {"decision": "registered", "clientId": opportunity.get("fineract_client_id"), "loanId": opportunity.get("fineract_loan_id")}
@@ -516,23 +593,32 @@ def main() -> int:
     parser.add_argument("--pause", action="store_true", help="wait for Enter before each step")
     parser.add_argument("--officer", default="maria", type=officer_name,
                         help="the officer's name in the audit trail (default: maria)")
+    parser.add_argument("--engine", choices=ENGINES, default="openfn",
+                        help="the workflow engine: openfn (Lightning's webhooks, the default) or conductor"
+                             " (Conductor's entry; the conductor profile up as well)")
     parser.add_argument("--check-config", action="store_true", help="only check the configuration the demo needs")
     args = parser.parse_args()
     demo = None
     try:
-        config = load_config()
+        config = load_config(args.engine)
+        engine = ENGINES[args.engine]
         if args.check_config:
+            print(f"engine: {engine['name']}")
             print("ports: " + ", ".join(f"{service} {port}" for service, port in config["ports"].items()))
-            print("webhook triggers: " + ", ".join(config["triggers"]))
+            if args.engine == "openfn":
+                print("webhook triggers: " + ", ".join(config["paths"]))
+            else:
+                print(f"Conductor's entry: /i/ on port {config['ports']['conductor']}, for " + ", ".join(config["paths"]))
             print("keys and tokens, as Compose resolves them from .env: " + ", ".join(SECRETS))
             print("vision model: " + config["vision_model"] + " on " + vision_server(config))
             print("configuration ok")
             return 0
         demo = Demo(config, args)
-        running = running_services()
+        running = running_services(args.engine)
         demo.agent_running = "agent-decision" in running
         preflight(config, args.fast, running)
         print(demo.screen.bold(f"Commercial flow demo, run {demo.stamp}: fictitious applicant {NAME}"))
+        print(f"Engine: {engine['name']}, through its {engine['door']} ({demo.entry}); each run in {demo.run_page()}")
         print(f"Officer: {args.officer}. Identity checks: "
               + ("recorded by the officer (--fast)" if args.fast else
                  f"{config['vision_model']} on " + vision_server(config)
@@ -545,7 +631,9 @@ def main() -> int:
         demo.main_run()
         if args.scenarios:
             demo.scenarios()
-        print("\n" + demo.screen.bold("Done: every step had its expected outcome."))
+        demo.screen.finish()
+        total = sum(seconds for _, seconds in demo.screen.times)
+        print("\n" + demo.screen.bold(f"Done on {engine['name']}: every step had its expected outcome, in {duration(total)}."))
         return 0
     except Failed as failure:
         where = f" at {demo.screen.current}" if demo and demo.screen.current else ""
