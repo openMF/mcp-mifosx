@@ -11,14 +11,16 @@
  * - Abort-before-free safety
  */
 
-import {makeAutoObservable, runInAction} from 'mobx';
-import {initLlama, type LlamaContext} from '@pocketpalai/llama.rn';
+import { makeAutoObservable, runInAction } from 'mobx';
+import { Platform } from 'react-native';
+import { initLlama, type LlamaContext } from '@pocketpalai/llama.rn';
 import RNFS from 'react-native-fs';
-import type {ModelConfig} from '../config/ModelRegistry';
-import {getDefaultModel} from '../config/ModelRegistry';
+import type { ModelConfig } from '../config/ModelRegistry';
+import { MODEL_REGISTRY, getDefaultModel } from '../config/ModelRegistry';
 import {
   profileDevice,
   gateModel,
+  selectBestModelForDevice,
   type DeviceProfile,
   type GateResult,
 } from '../services/DeviceGate';
@@ -56,6 +58,14 @@ export interface GenerationResult {
   stopped: boolean;
 }
 
+/** Native runtime backend info reported by llama.rn after context initialization */
+export interface RuntimeBackendInfo {
+  androidLib?: string;
+  gpu: boolean;
+  gpuDevice?: string;
+  reasonNoGPU?: string;
+}
+
 /**
  * MobX store for model lifecycle management.
  */
@@ -65,6 +75,7 @@ export class ModelStore {
   activeModel: ModelConfig | null = null;
   deviceProfile: DeviceProfile | null = null;
   gateResult: GateResult | null = null;
+  runtimeBackend: RuntimeBackendInfo | null = null;
   error: string | null = null;
 
   downloadProgress: DownloadProgress | null = null;
@@ -77,10 +88,16 @@ export class ModelStore {
   private context: LlamaContext | null = null;
   private generationLease: AbortController | null = null;
   private generationPromise: Promise<GenerationResult> | null = null;
+  private unloadPromise: Promise<void> | null = null;
+  private loadTokenCounter: number = 0;
+  private activeLoadToken: number | null = null;
+  private benchmarkAbortController: AbortController | null = null;
   private downloadJobId: number | null = null;
+  private downloadTokenCounter: number = 0;
+  private activeDownloadToken: number | null = null;
 
   constructor() {
-    makeAutoObservable(this, {}, {autoBind: true});
+    makeAutoObservable(this, {}, { autoBind: true });
   }
 
   // ── Computed ───────────────────────────────────────────────────────
@@ -120,62 +137,186 @@ export class ModelStore {
     return result;
   }
 
-  // ── Model Download ─────────────────────────────────────────────────
+  /**
+   * Profile the device and automatically pick the best supported model from the registry.
+   */
+  async profileAndSelectBestModel(): Promise<{ model: ModelConfig; gate: GateResult } | null> {
+    const [profile, existenceChecks] = await Promise.all([
+      profileDevice(),
+      Promise.all(
+        MODEL_REGISTRY.map(async m => ({
+          id: m.id,
+          exists: await this.checkModelExists(m),
+        })),
+      ),
+    ]);
+    const downloadedIds = new Set(
+      existenceChecks.filter(c => c.exists).map(c => c.id),
+    );
+    const best = selectBestModelForDevice(profile, MODEL_REGISTRY, downloadedIds);
+
+    if (!best) {
+      const fallback = getDefaultModel();
+      const gate = gateModel(fallback, profile, downloadedIds.has(fallback.id));
+      runInAction(() => {
+        this.deviceProfile = profile;
+        this.gateResult = gate;
+        this.activeModel = fallback;
+      });
+      return null;
+    }
+
+    runInAction(() => {
+      this.deviceProfile = profile;
+      this.gateResult = best.gate;
+      this.activeModel = best.model;
+    });
+
+    return best;
+  }
+
+  // ── Model Download & Validation ────────────────────────────────────
 
   /**
-   * Check if the model file already exists on disk.
+   * Validate an on-disk model file's existence, non-empty size, and optional SHA-256 checksum.
+   */
+  async validateModelFile(
+    filePath: string,
+    model: ModelConfig,
+    options: { expectedMinBytes?: number; verifyChecksum?: boolean } = {},
+  ): Promise<{ valid: boolean; reason?: string }> {
+    const { expectedMinBytes, verifyChecksum = false } = options;
+    const exists = await RNFS.exists(filePath);
+    if (!exists) {
+      return { valid: false, reason: 'Model file does not exist.' };
+    }
+
+    if (typeof RNFS.stat === 'function') {
+      const fileStat = await RNFS.stat(filePath);
+      const size = Number(fileStat?.size ?? 0);
+      if (size <= 0) {
+        return { valid: false, reason: 'Model file is empty (0 bytes).' };
+      }
+      if (expectedMinBytes && expectedMinBytes > 0 && size < expectedMinBytes) {
+        return {
+          valid: false,
+          reason: `Downloaded file is incomplete (${size} of ${expectedMinBytes} bytes).`,
+        };
+      }
+    }
+
+    if (verifyChecksum && model.sha256 && typeof RNFS.hash === 'function') {
+      const actualHash = (await RNFS.hash(filePath, 'sha256')).toLowerCase();
+      if (actualHash !== model.sha256.toLowerCase()) {
+        return {
+          valid: false,
+          reason: `SHA-256 checksum mismatch (expected ${model.sha256}, got ${actualHash}).`,
+        };
+      }
+    }
+
+    return { valid: true };
+  }
+
+  /**
+   * Check if a valid non-empty model file already exists on disk.
+   * Skips multi-GB SHA-256 hashing so UI state checks stay instant.
    */
   async checkModelExists(model?: ModelConfig): Promise<boolean> {
     const target = model ?? this.activeModel ?? getDefaultModel();
     const path = `${RNFS.DocumentDirectoryPath}/models/${target.ggufFilename}`;
-    return RNFS.exists(path);
+    const check = await this.validateModelFile(path, target, { verifyChecksum: false });
+    return check.valid;
+  }
+
+  private async safeUnlink(filePath: string): Promise<void> {
+    try {
+      if (await RNFS.exists(filePath)) {
+        await RNFS.unlink(filePath);
+      }
+    } catch {
+      // Ignore cleanup errors
+    }
   }
 
   /**
    * Download the model GGUF from HuggingFace to local storage.
    *
-   * Downloads to a temporary .part file first, then moves to the
-   * final path on success. Cleans up the .part file on failure
-   * or cancellation.
+   * Downloads to a per-operation temporary .part file first, validates size and
+   * optional SHA-256 checksum, then promotes to the final path only if this
+   * operation still owns the active download token.
    */
   async downloadModel(model?: ModelConfig): Promise<void> {
     const target = model ?? this.activeModel ?? getDefaultModel();
+    const opToken = ++this.downloadTokenCounter;
+    this.activeDownloadToken = opToken;
+    const isOwner = (): boolean => this.activeDownloadToken === opToken;
+
+    if (this.downloadJobId !== null) {
+      RNFS.stopDownload(this.downloadJobId);
+      this.downloadJobId = null;
+    }
 
     // Ensure models directory exists
     const modelsDir = `${RNFS.DocumentDirectoryPath}/models`;
     const dirExists = await RNFS.exists(modelsDir);
+    if (!isOwner()) return;
     if (!dirExists) {
       await RNFS.mkdir(modelsDir);
+      if (!isOwner()) return;
     }
 
     const destPath = `${modelsDir}/${target.ggufFilename}`;
-    const partPath = `${destPath}.part`;
+    const partPath = `${destPath}.${opToken}.part`;
 
-    // Skip if already downloaded
-    const exists = await RNFS.exists(destPath);
-    if (exists) {
+    // Skip if a valid model already exists; otherwise remove corrupted file and re-download
+    const existingValidation = await this.validateModelFile(destPath, target, {
+      verifyChecksum: false,
+    });
+    if (!isOwner()) return;
+    if (existingValidation.valid) {
       console.log(`[ModelStore] Model already downloaded: ${destPath}`);
       runInAction(() => {
         this.activeModel = target;
         this.state = 'idle';
+        this.activeDownloadToken = null;
       });
       return;
+    }
+    if (await RNFS.exists(destPath)) {
+      if (!isOwner()) return;
+      console.warn(`[ModelStore] Removing invalid existing model (${existingValidation.reason}): ${destPath}`);
+      await RNFS.unlink(destPath);
+      if (!isOwner()) return;
     }
 
     runInAction(() => {
       this.state = 'downloading';
       this.activeModel = target;
       this.error = null;
-      this.downloadProgress = {bytesWritten: 0, contentLength: target.fileSizeBytes, percent: 0};
+      this.downloadProgress = { bytesWritten: 0, contentLength: target.fileSizeBytes, percent: 0 };
     });
 
     try {
+      let expectedContentLength = 0;
+
       const download = RNFS.downloadFile({
         fromUrl: target.downloadUrl,
         toFile: partPath,
         progressInterval: 500,
+        begin: (res) => {
+          if (!isOwner()) return;
+          if (res.contentLength > 0) {
+            expectedContentLength = res.contentLength;
+          }
+        },
         progress: (res) => {
+          if (!isOwner()) return;
+          if (res.contentLength > 0) {
+            expectedContentLength = res.contentLength;
+          }
           runInAction(() => {
+            if (!isOwner()) return;
             const contentLength = res.contentLength > 0 ? res.contentLength : target.fileSizeBytes;
             this.downloadProgress = {
               bytesWritten: res.bytesWritten,
@@ -186,41 +327,65 @@ export class ModelStore {
         },
       });
 
+      if (!isOwner()) {
+        RNFS.stopDownload(download.jobId);
+        await this.safeUnlink(partPath);
+        return;
+      }
       this.downloadJobId = download.jobId;
       const result = await download.promise;
 
+      if (!isOwner()) {
+        await this.safeUnlink(partPath);
+        return;
+      }
+
       if (result.statusCode !== 200) {
-        // Clean up failed download
-        const partExists = await RNFS.exists(partPath);
-        if (partExists) {
-          await RNFS.unlink(partPath);
-        }
+        await this.safeUnlink(partPath);
         throw new Error(`Download failed with status ${result.statusCode}`);
       }
 
-      // Move .part to final destination
+      const expectedBytes =
+        expectedContentLength > 0
+          ? expectedContentLength
+          : result.bytesWritten > 0
+            ? result.bytesWritten
+            : target.fileSizeBytes;
+      const partValidation = await this.validateModelFile(partPath, target, {
+        expectedMinBytes: expectedBytes,
+        verifyChecksum: true,
+      });
+
+      if (!isOwner()) {
+        await this.safeUnlink(partPath);
+        return;
+      }
+
+      if (!partValidation.valid) {
+        throw new Error(partValidation.reason ?? 'Downloaded model failed integrity validation.');
+      }
+
+      // Promote .part to final destination while still owning the active download
       await RNFS.moveFile(partPath, destPath);
+
+      if (!isOwner()) return;
 
       runInAction(() => {
         this.state = 'idle';
         this.downloadProgress = null;
         this.downloadJobId = null;
+        this.activeDownloadToken = null;
       });
 
       console.log(`[ModelStore] Download complete: ${destPath}`);
     } catch (err: any) {
-      // Clean up partial file on error
-      try {
-        const partExists = await RNFS.exists(partPath);
-        if (partExists) {
-          await RNFS.unlink(partPath);
-        }
-      } catch {
-        // Ignore cleanup errors
+      await this.safeUnlink(partPath);
+
+      if (!isOwner()) {
+        return;
       }
 
-      // If cancelled via cancelDownload(), state is already 'idle' —
-      // don't overwrite it to 'error'.
+      // If cancelled via cancelDownload(), isOwner() is false so shared state is untouched.
       runInAction(() => {
         if (this.state === 'downloading') {
           this.state = 'error';
@@ -228,18 +393,31 @@ export class ModelStore {
         }
         this.downloadProgress = null;
         this.downloadJobId = null;
+        this.activeDownloadToken = null;
       });
     }
   }
 
   /**
-   * Cancel an in-progress download.
+   * Cancel an in-progress download and invalidate its operation token.
    */
   cancelDownload(): void {
+    const hadActiveDownload =
+      this.activeDownloadToken !== null ||
+      this.downloadJobId !== null ||
+      this.state === 'downloading';
+
+    this.activeDownloadToken = null;
+
     if (this.downloadJobId !== null) {
       RNFS.stopDownload(this.downloadJobId);
+    }
+
+    if (hadActiveDownload) {
       runInAction(() => {
-        this.state = 'idle';
+        if (this.state === 'downloading') {
+          this.state = 'idle';
+        }
         this.downloadProgress = null;
         this.downloadJobId = null;
       });
@@ -268,7 +446,22 @@ export class ModelStore {
       throw new Error('No active model set. Call profileAndGate() first.');
     }
 
+    if (!this.gateResult?.allowed) {
+      const reason =
+        this.gateResult?.reason ??
+        'Device or model is not supported. Call profileAndGate() first.';
+      runInAction(() => {
+        this.state = 'error';
+        this.error = reason;
+      });
+      throw new Error(reason);
+    }
+
     // Set loading state synchronously to prevent concurrent calls
+    const loadToken = ++this.loadTokenCounter;
+    this.activeLoadToken = loadToken;
+    const isLoadCancelled = () => this.activeLoadToken !== loadToken;
+
     this.state = 'loading';
     this.error = null;
     this.loadProgress = 0;
@@ -276,7 +469,11 @@ export class ModelStore {
     // Safety: unload any existing context
     if (this.context) {
       await this.unloadModel();
-      // Re-check state after unload
+      if (isLoadCancelled()) {
+        return;
+      }
+      // Restore loading state and re-arm token after unload
+      this.activeLoadToken = loadToken;
       runInAction(() => {
         this.state = 'loading';
         this.error = null;
@@ -286,6 +483,9 @@ export class ModelStore {
 
     const modelPath = this.modelFilePath;
     const exists = await RNFS.exists(modelPath);
+    if (isLoadCancelled()) {
+      return;
+    }
     if (!exists) {
       runInAction(() => {
         this.state = 'error';
@@ -296,34 +496,77 @@ export class ModelStore {
 
     try {
       const gpuLayers = this.gateResult?.recommendedGpuLayers ?? 0;
+      const contextLength =
+        this.gateResult?.recommendedContextLength ?? this.activeModel.maxContextLength;
+      const kvCacheType = this.gateResult?.recommendedKvCacheType;
+      // Disable mlock on Android so mmap weights remain demand-paged and
+      // do not trigger Android Low Memory Killer on 6-8 GB devices.
+      const useMlock = Platform.OS !== 'android';
 
-      const ctx = await initLlama({
-        model: modelPath,
-        n_ctx: this.activeModel.maxContextLength,
-        n_gpu_layers: gpuLayers,
-        use_mlock: true,
-        use_mmap: true,
-        // Progress callback for model loading
-        use_progress_callback: true,
-      });
+      const ctx = await initLlama(
+        {
+          model: modelPath,
+          n_ctx: contextLength,
+          n_gpu_layers: gpuLayers,
+          ...(kvCacheType === 'q8_0' ? {cache_type_k: 'q8_0', cache_type_v: 'q8_0'} : {}),
+          use_mlock: useMlock,
+          use_mmap: true,
+        },
+        (progress: number) => {
+          if (isLoadCancelled()) return;
+          runInAction(() => {
+            if (this.state === 'loading') {
+              this.loadProgress = Math.max(0, Math.min(100, Math.round(progress)));
+            }
+          });
+        },
+      );
+
+      if (isLoadCancelled()) {
+        try {
+          await ctx.release();
+        } catch {
+          // Ignore release errors for cancelled initialization
+        }
+        return;
+      }
+
+      const backendInfo: RuntimeBackendInfo = {
+        androidLib: ctx.androidLib,
+        gpu: Boolean(ctx.gpu),
+        gpuDevice: ctx.gpuDevice,
+        reasonNoGPU: ctx.reasonNoGPU || undefined,
+      };
 
       runInAction(() => {
         this.context = ctx;
+        this.runtimeBackend = backendInfo;
         this.state = 'ready';
         this.loadProgress = 100;
       });
 
       console.log(
         `[ModelStore] Model loaded: ${this.activeModel.name} ` +
-        `(${gpuLayers} GPU layers, ctx=${this.activeModel.maxContextLength})`,
+        `(${gpuLayers} GPU layers, ctx=${contextLength}, ` +
+        `lib=${backendInfo.androidLib ?? 'default'}, gpu=${backendInfo.gpu}` +
+        `${backendInfo.gpuDevice ? `, device=${backendInfo.gpuDevice}` : ''}` +
+        `${backendInfo.reasonNoGPU ? `, reasonNoGPU=${backendInfo.reasonNoGPU}` : ''})`,
       );
     } catch (err: any) {
+      if (isLoadCancelled()) {
+        return;
+      }
       runInAction(() => {
         this.state = 'error';
         this.error = `Failed to load model: ${err.message}`;
         this.loadProgress = 0;
+        this.runtimeBackend = null;
       });
       throw err;
+    } finally {
+      if (this.activeLoadToken === loadToken) {
+        this.activeLoadToken = null;
+      }
     }
   }
 
@@ -333,62 +576,79 @@ export class ModelStore {
    * CRITICAL: This implements the "generation lease" pattern.
    * If a generation is in progress, we stop the completion,
    * await the in-flight promise, then release the context.
-   * Releasing a llama.rn context while a completion is running
-   * causes use-after-free crashes on Android.
+   * Concurrent unloadModel() calls share a single in-flight promise
+   * so native context.release() can never double-free.
    */
   async unloadModel(): Promise<void> {
+    // Cancel any in-flight loadModel() so a late initLlama() resolution releases immediately
+    this.loadTokenCounter++;
+    this.activeLoadToken = null;
+
+    if (this.unloadPromise) {
+      return this.unloadPromise;
+    }
+
     if (!this.context) {
       runInAction(() => {
         this.state = 'idle';
+        this.loadProgress = 0;
+        this.runtimeBackend = null;
       });
       return;
     }
 
-    runInAction(() => {
-      this.state = 'unloading';
-    });
+    const work = (async () => {
+      runInAction(() => {
+        this.state = 'unloading';
+      });
 
-    // Step 1: Stop any active generation and await its completion
-    if (this.generationLease) {
-      console.log('[ModelStore] Stopping active generation before unload...');
-      this.generationLease.abort();
+      // Step 1: Stop any active generation and await its completion
+      if (this.generationLease || this.generationPromise) {
+        console.log('[ModelStore] Stopping active generation before unload...');
+        this.generationLease?.abort();
 
-      // Stop the llama.cpp decode thread
-      try {
-        await this.context?.stopCompletion();
-      } catch {
-        // Ignore — completion may have already finished
+        try {
+          await this.context?.stopCompletion();
+        } catch {
+          // Ignore — completion may have already finished
+        }
+
+        if (this.generationPromise) {
+          try {
+            await this.generationPromise;
+          } catch {
+            // Expected — aborted generations may reject
+          }
+        }
+
+        runInAction(() => {
+          this.generationLease = null;
+          this.generationPromise = null;
+        });
       }
 
-      // Wait for the in-flight generation promise to settle
-      if (this.generationPromise) {
-        try {
-          await this.generationPromise;
-        } catch {
-          // Expected — aborted generations may reject
-        }
+      // Step 2: Release the native context
+      const ctx = this.context;
+      try {
+        await ctx?.release();
+        console.log('[ModelStore] Context released.');
+      } catch (err: any) {
+        console.warn('[ModelStore] Error releasing context:', err.message);
       }
 
       runInAction(() => {
-        this.generationLease = null;
-        this.generationPromise = null;
+        this.context = null;
+        this.runtimeBackend = null;
+        this.state = 'idle';
+        this.loadProgress = 0;
+        this.streamingTokens = '';
       });
-    }
+    })();
 
-    // Step 2: Release the native context
-    try {
-      await this.context.release();
-      console.log('[ModelStore] Context released.');
-    } catch (err: any) {
-      console.warn('[ModelStore] Error releasing context:', err.message);
-    }
-
-    runInAction(() => {
-      this.context = null;
-      this.state = 'idle';
-      this.loadProgress = 0;
-      this.streamingTokens = '';
+    this.unloadPromise = work.finally(() => {
+      this.unloadPromise = null;
     });
+    return this.unloadPromise;
   }
 
   // ── Text Generation ────────────────────────────────────────────────
@@ -434,21 +694,102 @@ export class ModelStore {
 
     const generationWork = (async (): Promise<GenerationResult> => {
       try {
+        const messages = [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: prompt },
+        ];
+        const stopTokens = ['</s>', '<|endoftext|>', '<|im_end|>'];
+        let completionParams: Record<string, any> = {
+          messages,
+          ...(this.activeModel?.useJinjaTemplate ? { jinja: true } : {}),
+          n_predict: maxTokens,
+          temperature,
+          top_p: 0.9,
+          top_k: 40,
+          stop: stopTokens,
+        };
+
+        // Pre-format chat when supported so a Stop during formatting cancels before
+        // native RNLlama.completion() calls rewind() and clears is_interrupted.
+        const ctxAny = this.context! as any;
+        if (typeof ctxAny.getFormattedChat === 'function') {
+          const formatted = await ctxAny.getFormattedChat(messages, undefined, {
+            jinja: this.activeModel?.useJinjaTemplate,
+          });
+          if (lease.signal.aborted) {
+            const cancelledResult: GenerationResult = {
+              text: '',
+              tokensGenerated: 0,
+              tokPerSec: 0,
+              ttftMs: 0,
+              totalMs: Math.round(performance.now() - startTime),
+              peakMemoryMb: 0,
+              stopped: true,
+            };
+            runInAction(() => {
+              this.lastResult = cancelledResult;
+              if (this.state === 'generating') {
+                this.state = 'ready';
+              }
+              this.generationLease = null;
+              this.generationPromise = null;
+            });
+            return cancelledResult;
+          }
+
+          if (formatted?.type === 'jinja') {
+            completionParams = {
+              prompt: formatted.prompt || '',
+              ...(typeof formatted.chat_format === 'number' ? { chat_format: formatted.chat_format } : {}),
+              ...(formatted.grammar ? { grammar: formatted.grammar } : {}),
+              ...(typeof formatted.grammar_lazy === 'boolean' ? { grammar_lazy: formatted.grammar_lazy } : {}),
+              ...(formatted.grammar_triggers ? { grammar_triggers: formatted.grammar_triggers } : {}),
+              ...(formatted.preserved_tokens ? { preserved_tokens: formatted.preserved_tokens } : {}),
+              n_predict: maxTokens,
+              temperature,
+              top_p: 0.9,
+              top_k: 40,
+              stop: [...stopTokens, ...(formatted.additional_stops ?? [])],
+            };
+          } else {
+            completionParams = {
+              prompt: formatted?.prompt || '',
+              n_predict: maxTokens,
+              temperature,
+              top_p: 0.9,
+              top_k: 40,
+              stop: stopTokens,
+            };
+          }
+        } else if (lease.signal.aborted) {
+          const cancelledResult: GenerationResult = {
+            text: '',
+            tokensGenerated: 0,
+            tokPerSec: 0,
+            ttftMs: 0,
+            totalMs: Math.round(performance.now() - startTime),
+            peakMemoryMb: 0,
+            stopped: true,
+          };
+          runInAction(() => {
+            this.lastResult = cancelledResult;
+            if (this.state === 'generating') {
+              this.state = 'ready';
+            }
+            this.generationLease = null;
+            this.generationPromise = null;
+          });
+          return cancelledResult;
+        }
+
         const result = await this.context!.completion(
-          {
-            messages: [
-              {role: 'system', content: systemPrompt},
-              {role: 'user', content: prompt},
-            ],
-            n_predict: maxTokens,
-            temperature,
-            top_p: 0.9,
-            top_k: 40,
-            stop: ['</s>', '<|endoftext|>', '<|im_end|>'],
-          },
+          completionParams as any,
           (data) => {
-            // Streaming token callback
-            if (lease.signal.aborted) return;
+            // Streaming token callback — re-assert stopCompletion if native rewind cleared it
+            if (lease.signal.aborted) {
+              this.context?.stopCompletion().catch(() => {});
+              return;
+            }
 
             if (firstTokenTime === null) {
               firstTokenTime = performance.now();
@@ -537,21 +878,77 @@ export class ModelStore {
   }
 
   /**
-   * Stop an in-progress generation.
+   * Stop an in-progress generation and wait for the decode promise to settle.
    *
-   * This cleanly aborts the llama.cpp decode thread without
-   * leaking memory by signalling the generation lease and
-   * invoking stopCompletion on the context.
+   * Returning a Promise that awaits `generationPromise` ensures callers performing
+   * rapid "Stop -> Send" or "Stop -> Unload" transitions cannot race `this.state`.
    */
-  stopGeneration(): void {
-    if (this.generationLease) {
-      console.log('[ModelStore] Stopping generation...');
-      this.generationLease.abort();
+  async stopGeneration(): Promise<void> {
+    const lease = this.generationLease;
+    const inFlight = this.generationPromise;
 
-      // Signal llama.cpp to stop the decode thread
-      this.context?.stopCompletion().catch(() => {
-        // Ignore — completion may have already finished
-      });
+    if (!lease && !inFlight) {
+      return;
+    }
+
+    if (lease && !lease.signal.aborted) {
+      console.log('[ModelStore] Stopping generation...');
+      lease.abort();
+    }
+
+    try {
+      await this.context?.stopCompletion();
+    } catch {
+      // Ignore — completion may have already finished
+    }
+
+    if (inFlight) {
+      try {
+        await inFlight;
+      } catch {
+        // Expected — aborted generations may reject
+      }
+    }
+  }
+
+  // ── App Lifecycle & Memory Pressure ──────────────────────────────
+
+  startBenchmark(): AbortSignal {
+    this.benchmarkAbortController?.abort();
+    const controller = new AbortController();
+    this.benchmarkAbortController = controller;
+    return controller.signal;
+  }
+
+  cancelBenchmark(): void {
+    if (this.benchmarkAbortController && !this.benchmarkAbortController.signal.aborted) {
+      this.benchmarkAbortController.abort();
+    }
+  }
+
+  endBenchmark(): void {
+    this.benchmarkAbortController = null;
+  }
+
+  /**
+   * Cancel any active benchmark sequence and pause active generation when the app
+   * moves to the background so native decode threads do not keep running unobserved.
+   */
+  async handleAppBackground(): Promise<void> {
+    this.cancelBenchmark();
+    if (this.isGenerating) {
+      await this.stopGeneration();
+    }
+  }
+
+  /**
+   * Release native context on OS memory-pressure warnings before Android LMK
+   * terminates the process.
+   */
+  async handleMemoryWarning(): Promise<void> {
+    if (this.context) {
+      console.warn('[ModelStore] Memory warning received — unloading native context.');
+      await this.unloadModel();
     }
   }
 
@@ -563,10 +960,7 @@ export class ModelStore {
   async dispose(): Promise<void> {
     this.cancelDownload();
 
-    if (this.generationLease) {
-      this.stopGeneration();
-    }
-
+    await this.stopGeneration();
     await this.unloadModel();
 
     runInAction(() => {
@@ -574,6 +968,7 @@ export class ModelStore {
       this.activeModel = null;
       this.deviceProfile = null;
       this.gateResult = null;
+      this.runtimeBackend = null;
       this.error = null;
       this.lastResult = null;
       this.streamingTokens = '';
