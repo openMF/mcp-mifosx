@@ -1,5 +1,5 @@
 server:
-  port: 8080
+  port: ${SERVER_PORT:8080}
 
 spring:
   application:
@@ -12,7 +12,17 @@ management:
         include: health,info,metrics,prometheus
   endpoint:
     health:
-      show-details: when_authorized
+      show-details: never
+
+# ---------------------------------------------------------------------------
+# Gateway Security (fail-closed: requires >=32-char role-scoped API keys)
+# ---------------------------------------------------------------------------
+gateway:
+  security:
+    submitter-api-keys: ${GATEWAY_SUBMITTER_API_KEYS:}
+    underwriter-api-keys: ${GATEWAY_UNDERWRITER_API_KEYS:}
+    actuator-api-keys: ${GATEWAY_ACTUATOR_API_KEYS:}
+    allowed-origins: ${GATEWAY_ALLOWED_ORIGINS:}
 
 # ---------------------------------------------------------------------------
 # OpenFn Lightning (replaces Temporal)
@@ -33,8 +43,14 @@ openfn:
     api-key: ${OPENFN_WEBHOOK_API_KEY:}
   # Optional: poll run status via Lightning API
   project-id: ${OPENFN_PROJECT_ID:}
-  # Shared secret so OpenFn jobs can callback into this gateway securely
-  callback-secret: ${OPENFN_CALLBACK_SECRET:change-me-in-prod}
+  # Shared secret (>=32 chars, fail-closed) used for HMAC-SHA256 verification of OpenFn callbacks
+  callback-secret: ${OPENFN_CALLBACK_SECRET:}
+  # Max allowed timestamp skew (seconds) for X-OpenFn-Timestamp replay protection
+  callback-signature-window-seconds: ${OPENFN_CALLBACK_SIGNATURE_WINDOW_SECONDS:300}
+  # Allows constant-time X-OpenFn-Secret delivery for the shipped OpenFn project.yaml
+  # while still requiring a >=32-char non-placeholder secret. Set to false once all
+  # OpenFn senders emit X-OpenFn-Signature + X-OpenFn-Timestamp headers.
+  callback-allow-legacy-secret: ${OPENFN_CALLBACK_ALLOW_LEGACY_SECRET:true}
   # Base URL OpenFn jobs use to call back into this gateway (must be reachable from the Lightning worker)
   gateway-base-url: ${OPENFN_GATEWAY_BASE_URL:http://host.docker.internal:8080}
   # Ollama used by the OpenFn decision job (URL must be reachable from the Lightning worker)
@@ -51,11 +67,11 @@ ollama:
   url: ${OLLAMA_URL:http://localhost:11434}
   model: ${OLLAMA_MODEL:llama3.2:latest}
 
-# Apache Fineract (used by OpenFn jobs and optional gateway fallback)
+# Apache Fineract (used by OpenFn jobs and optional gateway fallback — no default credentials)
 fineract:
   base-url: ${FINERACT_BASE_URL:https://sandbox.mifos.community/fineract-provider/api/v1}
-  username: ${FINERACT_USER:mifos}
-  password: ${FINERACT_PASSWORD:password}
+  username: ${FINERACT_USER:}
+  password: ${FINERACT_PASSWORD:}
   tenant-id: ${FINERACT_TENANT:default}
   default-office-id: ${FINERACT_OFFICE_ID:1}
   default-product-id: ${FINERACT_PRODUCT_ID:1}

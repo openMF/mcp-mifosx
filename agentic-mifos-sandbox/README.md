@@ -290,16 +290,18 @@ In short: the same results. On this laptop, Conductor ran the demo in less than 
 ### 4.1 A loan
 
 ```bash
-curl -s -X POST localhost:8080/api/loans/submit -H 'Content-Type: application/json' -d '{
+SUBMITTER_AUTH="Authorization: Bearer $(grep '^GATEWAY_SUBMITTER_API_KEY=' .env | cut -d= -f2-)"
+UNDERWRITER_AUTH="Authorization: Bearer $(grep '^GATEWAY_UNDERWRITER_API_KEY=' .env | cut -d= -f2-)"
+curl -s -X POST localhost:8080/api/loans/submit -H "$SUBMITTER_AUTH" -H 'Content-Type: application/json' -d '{
   "applicantId": "APP-1001", "fullName": "Ana López", "email": "ana@example.com",
   "requestedAmount": 15000, "termMonths": 12, "documentPaths": []
 }'
 WF=<workflowId from the answer>
-curl -s localhost:8080/api/loans/$WF/status     # until PENDING_HUMAN_REVIEW
-curl -s localhost:8080/api/loans/$WF/summary    # recommendation; context.decision: source, history, toolCalls
-curl -s -X POST localhost:8080/api/loans/$WF/review -H 'Content-Type: application/json' \
+curl -s localhost:8080/api/loans/$WF/status -H "$SUBMITTER_AUTH"     # until PENDING_HUMAN_REVIEW
+curl -s localhost:8080/api/loans/$WF/summary -H "$SUBMITTER_AUTH"    # recommendation; context.decision: source, history, toolCalls
+curl -s -X POST localhost:8080/api/loans/$WF/review -H "$UNDERWRITER_AUTH" -H 'Content-Type: application/json' \
   -d '{"action": "APPROVE", "comments": "Checked by loan officer"}'
-curl -s localhost:8080/api/loans/$WF/final      # after COMPLETED: the Fineract client and loan
+curl -s localhost:8080/api/loans/$WF/final -H "$SUBMITTER_AUTH"      # after COMPLETED: the Fineract client and loan
 ```
 
 `context.decision.source` is `agent-decision`, or `rules-fallback` with the reason in `error`. Each job's run and logs are in Lightning, under the project's History. In the web app, the new loan's Notes show the decision, with the agent's Fineract findings and the tools it called.

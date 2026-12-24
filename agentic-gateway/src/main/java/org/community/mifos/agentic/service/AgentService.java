@@ -1,6 +1,7 @@
 package org.community.mifos.agentic.service;
 
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
 
@@ -9,9 +10,8 @@ public class AgentService {
 
     private final ChatClient chatClient;
 
-    public AgentService(ChatClient.Builder chatClientBuilder) {
-        // or inject the bean from HermesConfig
-        this.chatClient = chatClientBuilder.build();
+    public AgentService(@Qualifier("hermesChatClient") ChatClient hermesChatClient) {
+        this.chatClient = hermesChatClient;
     }
 
     /** Simple non-streaming call */

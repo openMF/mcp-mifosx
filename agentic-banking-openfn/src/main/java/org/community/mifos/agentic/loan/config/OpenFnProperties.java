@@ -11,7 +11,9 @@ public class OpenFnProperties {
     private String baseUrl = "http://localhost:4000";
     private String apiToken = "";
     private String projectId = "";
-    private String callbackSecret = "change-me-in-prod";
+    private String callbackSecret = "";
+    private long callbackSignatureWindowSeconds = 300;
+    private boolean callbackAllowLegacySecret = true;
     private String gatewayBaseUrl = "http://host.docker.internal:8080";
     private String ollamaUrl = "http://host.docker.internal:11434";
     private String ollamaModel = "llama3.2:latest";
@@ -31,6 +33,16 @@ public class OpenFnProperties {
 
     public String getCallbackSecret() { return callbackSecret; }
     public void setCallbackSecret(String callbackSecret) { this.callbackSecret = callbackSecret; }
+
+    public long getCallbackSignatureWindowSeconds() { return callbackSignatureWindowSeconds; }
+    public void setCallbackSignatureWindowSeconds(long callbackSignatureWindowSeconds) {
+        this.callbackSignatureWindowSeconds = callbackSignatureWindowSeconds;
+    }
+
+    public boolean isCallbackAllowLegacySecret() { return callbackAllowLegacySecret; }
+    public void setCallbackAllowLegacySecret(boolean callbackAllowLegacySecret) {
+        this.callbackAllowLegacySecret = callbackAllowLegacySecret;
+    }
 
     public String getGatewayBaseUrl() { return gatewayBaseUrl; }
     public void setGatewayBaseUrl(String gatewayBaseUrl) { this.gatewayBaseUrl = gatewayBaseUrl; }
