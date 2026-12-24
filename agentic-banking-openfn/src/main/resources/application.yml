@@ -4,6 +4,20 @@ server:
 spring:
   application:
     name: agentic-banking-openfn
+  servlet:
+    multipart:
+      max-file-size: 5MB
+      max-request-size: 10MB
+
+gateway:
+  documents:
+    # Local path reads are disabled unless explicitly pointed to a sandboxed directory
+    allowed-base-dir: ${GATEWAY_DOCUMENTS_ALLOWED_BASE_DIR:}
+    max-file-bytes: ${GATEWAY_DOCUMENTS_MAX_FILE_BYTES:5242880}
+    max-files-per-request: ${GATEWAY_DOCUMENTS_MAX_FILES_PER_REQUEST:5}
+    max-pdf-pages: ${GATEWAY_DOCUMENTS_MAX_PDF_PAGES:10}
+    max-image-pixels: ${GATEWAY_DOCUMENTS_MAX_IMAGE_PIXELS:16777216}
+    max-image-dimension: ${GATEWAY_DOCUMENTS_MAX_IMAGE_DIMENSION:8192}
 
 management:
   endpoints:

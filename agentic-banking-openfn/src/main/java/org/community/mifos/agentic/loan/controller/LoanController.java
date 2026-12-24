@@ -6,17 +6,19 @@
  */
 package org.community.mifos.agentic.loan.controller;
 
+import java.io.IOException;
+import java.util.Map;
+import jakarta.validation.Valid;
+import org.community.mifos.agentic.loan.dto.DocumentsRequest;
 import org.community.mifos.agentic.loan.dto.HumanReviewRequest;
 import org.community.mifos.agentic.loan.dto.SubmitLoanRequest;
 import org.community.mifos.agentic.loan.model.LoanDecision;
 import org.community.mifos.agentic.loan.service.LoanOrchestrationService;
-import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
-
-import java.util.List;
-import java.util.Map;
+import org.springframework.web.multipart.MultipartFile;
 
 @RestController
 @RequestMapping("/api/loans")
@@ -88,14 +90,31 @@ public class LoanController {
     @PostMapping("/{workflowId}/documents")
     public ResponseEntity<Map<String, String>> documents(
             @PathVariable String workflowId,
-            @RequestBody Map<String, Object> body) {
+            @Valid @RequestBody DocumentsRequest body) {
         try {
-            @SuppressWarnings("unchecked")
-            List<String> paths = (List<String>) body.get("paths");
-            orchestration.documentsUploaded(workflowId, paths);
+            orchestration.documentsUploaded(workflowId, body.paths());
             return ResponseEntity.ok(Map.of("status", "documents recorded"));
         } catch (IllegalArgumentException ex) {
             return ResponseEntity.notFound().build();
+        }
+    }
+
+    @PostMapping(value = "/{workflowId}/documents/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<Map<String, Object>> uploadDocument(
+            @PathVariable String workflowId,
+            @RequestParam("file") MultipartFile file) throws IOException {
+        if (file == null || file.isEmpty()) {
+            throw new IllegalArgumentException("empty_document");
+        }
+        try {
+            Map<String, Object> result = orchestration.uploadDocumentBytes(
+                    workflowId, file.getOriginalFilename(), file.getBytes());
+            return ResponseEntity.ok(result);
+        } catch (IllegalStateException ex) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of(
+                    "workflowId", workflowId,
+                    "error", ex.getMessage()
+            ));
         }
     }
 }
