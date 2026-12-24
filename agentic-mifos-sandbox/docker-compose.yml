@@ -708,6 +708,11 @@ services:
       # Where OpenFn jobs (run by the worker) call back into the gateway.
       OPENFN_GATEWAY_BASE_URL: http://gateway:8080
       OPENFN_CALLBACK_SECRET: ${OPENFN_CALLBACK_SECRET:?run scripts/gen-secrets.sh}
+      # OpenFn project.yaml still sends X-OpenFn-Secret until migrated to HMAC headers.
+      OPENFN_CALLBACK_ALLOW_LEGACY_SECRET: "true"
+      # Role-scoped API keys for /api/loans/* (separation of duties).
+      GATEWAY_SUBMITTER_API_KEYS: ${GATEWAY_SUBMITTER_API_KEY:?run scripts/gen-secrets.sh}
+      GATEWAY_UNDERWRITER_API_KEYS: ${GATEWAY_UNDERWRITER_API_KEY:?run scripts/gen-secrets.sh}
       # Passed to the OpenFn jobs: the document job calls Ollama from the
       # worker. Without the ollama profile neither Ollama nor agent-decision
       # runs, and the decision job falls back to its rule-based decision.

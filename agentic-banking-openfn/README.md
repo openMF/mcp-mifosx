@@ -282,6 +282,10 @@ export OPENFN_WEBHOOK_LOAN_REVIEW=http://localhost:4000/i/<loan-review-trigger-i
 # Optional: in Lightning, give both triggers an API-key auth method (the trigger's
 # settings in the workflow canvas) and use its key here
 export OPENFN_WEBHOOK_API_KEY=<the triggers' API key>
+# Fail-closed gateway security keys (>=32 chars each; separation of duties)
+export GATEWAY_SUBMITTER_API_KEYS=$(openssl rand -hex 24)
+export GATEWAY_UNDERWRITER_API_KEYS=$(openssl rand -hex 24)
+export OPENFN_CALLBACK_SECRET=$(openssl rand -hex 24)
 export OPENFN_GATEWAY_BASE_URL=http://host.docker.internal:8080   # see below for WSL2
 export OPENFN_OLLAMA_URL=http://host.docker.internal:11434        # see below for Windows
 export OLLAMA_MODEL=llama3.2:3b
@@ -324,7 +328,9 @@ restart Ollama.
 gateway) and use the name printed on it as `fullName`:
 
 ```bash
-curl -s -X POST localhost:8080/api/loans/submit -H 'Content-Type: application/json' -d '{
+curl -s -X POST localhost:8080/api/loans/submit \
+  -H "Authorization: Bearer $GATEWAY_SUBMITTER_API_KEYS" \
+  -H 'Content-Type: application/json' -d '{
   "applicantId": "APP-1001",
   "fullName": "Alice Example",
   "email": "alice@example.com",
@@ -341,8 +347,8 @@ fields and validation messages:
 
 ```bash
 WF=<workflowId>
-curl -s localhost:8080/api/loans/$WF/status
-curl -s localhost:8080/api/loans/$WF/summary
+curl -s localhost:8080/api/loans/$WF/status -H "Authorization: Bearer $GATEWAY_SUBMITTER_API_KEYS"
+curl -s localhost:8080/api/loans/$WF/summary -H "Authorization: Bearer $GATEWAY_SUBMITTER_API_KEYS"
 ```
 
 **Approve** (human in the loop) – this triggers the Fineract write-back – and read the
@@ -350,8 +356,9 @@ final result once the status is `COMPLETED`:
 
 ```bash
 curl -s -X POST localhost:8080/api/loans/$WF/review \
+  -H "Authorization: Bearer $GATEWAY_UNDERWRITER_API_KEYS" \
   -H 'Content-Type: application/json' -d '{"action":"APPROVE","comments":"Checked by loan officer"}'
-curl -s localhost:8080/api/loans/$WF/final
+curl -s localhost:8080/api/loans/$WF/final -H "Authorization: Bearer $GATEWAY_SUBMITTER_API_KEYS"
 ```
 
 Expected status sequence: `OPENFN_TRIGGERED → GATHERING_DATA → PENDING_HUMAN_REVIEW →
