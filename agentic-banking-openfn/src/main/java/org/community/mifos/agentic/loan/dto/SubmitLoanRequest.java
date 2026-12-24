@@ -3,9 +3,12 @@
  */
 package org.community.mifos.agentic.loan.dto;
 
+import jakarta.validation.constraints.DecimalMax;
+import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 
 import java.math.BigDecimal;
 import java.util.List;
@@ -14,21 +17,34 @@ import java.util.Map;
 public class SubmitLoanRequest {
 
     @NotBlank
+    @Size(max = 128)
     private String applicantId;
 
     @NotBlank
+    @Size(max = 200)
     private String fullName;
 
+    @Size(max = 254)
     private String email;
+
+    @Size(max = 32)
     private String phone;
 
     @NotNull
     @Min(1000)
+    @DecimalMax("100000000")
     private BigDecimal requestedAmount;
 
+    @Min(1)
+    @Max(360)
     private Integer termMonths = 12;
+
+    @Size(max = 500)
     private String purpose;
-    private List<String> documentPaths;
+
+    @Size(max = 5)
+    private List<@NotBlank @Size(max = 512) String> documentPaths;
+
     private Map<String, Object> metadata;
 
     public String getApplicantId() { return applicantId; }

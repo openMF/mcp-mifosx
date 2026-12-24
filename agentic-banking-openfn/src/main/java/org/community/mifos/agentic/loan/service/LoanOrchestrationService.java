@@ -13,9 +13,11 @@
  */
 package org.community.mifos.agentic.loan.service;
 
+import org.community.mifos.agentic.loan.config.DocumentSecurityProperties;
 import org.community.mifos.agentic.loan.config.LoanProperties;
 import org.community.mifos.agentic.loan.config.OpenFnProperties;
 import org.community.mifos.agentic.loan.document.DocumentImages;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.community.mifos.agentic.loan.dto.HumanReviewRequest;
 import org.community.mifos.agentic.loan.dto.SubmitLoanRequest;
 import org.community.mifos.agentic.loan.model.AssessmentResult;
@@ -68,6 +70,7 @@ public class LoanOrchestrationService {
     private final LocalUnderwritingService localUnderwriting;
     private final LoanProperties loanProps;
     private final OpenFnProperties openFnProps;
+    private final DocumentSecurityProperties docProps;
 
     public LoanOrchestrationService(
             LoanCaseStore store,
@@ -75,11 +78,23 @@ public class LoanOrchestrationService {
             LocalUnderwritingService localUnderwriting,
             LoanProperties loanProps,
             OpenFnProperties openFnProps) {
+        this(store, openFnClient, localUnderwriting, loanProps, openFnProps, new DocumentSecurityProperties());
+    }
+
+    @Autowired
+    public LoanOrchestrationService(
+            LoanCaseStore store,
+            OpenFnClient openFnClient,
+            LocalUnderwritingService localUnderwriting,
+            LoanProperties loanProps,
+            OpenFnProperties openFnProps,
+            DocumentSecurityProperties docProps) {
         this.store = store;
         this.openFnClient = openFnClient;
         this.localUnderwriting = localUnderwriting;
         this.loanProps = loanProps;
         this.openFnProps = openFnProps;
+        this.docProps = docProps;
     }
 
     public Map<String, Object> submit(SubmitLoanRequest req) {
@@ -271,6 +286,34 @@ public class LoanOrchestrationService {
         if (paths != null) {
             state.getDocumentPaths().addAll(paths);
         }
+    }
+
+    /**
+     * Validates and prepares a directly uploaded document (zero filesystem access),
+     * records its content-addressed reference on the case, and returns safe metadata.
+     */
+    public Map<String, Object> uploadDocumentBytes(String workflowId, String filename, byte[] bytes) {
+        LoanCaseState state = require(workflowId);
+        Map<String, Object> prepared = DocumentImages.prepareBytes(
+                filename, bytes, openFnProps.getDocumentRenderDpi(), docProps);
+        String ref = "sha256:" + prepared.get("sha256") + ":" + prepared.get("name");
+        state.getLock().lock();
+        try {
+            if (state.getDocumentPaths().size() >= docProps.getMaxFilesPerRequest()) {
+                throw new IllegalStateException("document_limit_exceeded");
+            }
+            state.getDocumentPaths().add(ref);
+        } finally {
+            state.getLock().unlock();
+        }
+        return Map.of(
+                "status", "accepted",
+                "name", prepared.get("name"),
+                "docType", prepared.get("docType"),
+                "mediaType", prepared.get("mediaType"),
+                "byteSize", prepared.get("byteSize"),
+                "sha256", prepared.get("sha256")
+        );
     }
 
     // ------------------------------------------------------------------
@@ -504,7 +547,8 @@ public class LoanOrchestrationService {
         p.put("ollamaModel", openFnProps.getOllamaModel());
         p.put("visionModel", openFnProps.getVisionModel());
         p.put("curpMaxIssueAgeDays", openFnProps.getCurpMaxIssueAgeDays());
-        p.put("documents", DocumentImages.prepare(app.getDocumentPaths(), openFnProps.getDocumentRenderDpi()));
+        p.put("documents", DocumentImages.prepare(
+                app.getDocumentPaths(), openFnProps.getDocumentRenderDpi(), docProps));
         return p;
     }
 
