@@ -322,7 +322,7 @@ def get_client(clientId: int) -> dict:
 
 @mcp.tool()
 @safe_tool("get_client_accts")
-def get_client_accts(clientId: int = None, clientIds: list = None, id: int = None, nameQuery: str = None, name: str = None) -> dict:
+def get_client_accts(clientId: int = None, clientIds: list[int] = None, id: int = None, nameQuery: str = None, name: str = None) -> dict:
     """Show all loans and savings accounts for a client. Accepts either a clientId (int) or a client name via nameQuery."""
     # Resolve by name if no ID was given (Qwen may pass nameQuery directly)
     if not clientId and not id and not clientIds:
