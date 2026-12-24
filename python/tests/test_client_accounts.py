@@ -7,8 +7,11 @@
 'likely hallucinated'. Fineract answers 404 for a client that does not exist, so a 200
 with no accounts is a real client, for example one that was just created."""
 
+import asyncio
 from typing import Any, Dict
 from unittest.mock import patch
+
+from fastmcp import Client
 
 import mcp_server
 from tools.mcp_adapter import fineract_client
@@ -51,3 +54,22 @@ def test_accounts_of_a_client_above_1000_are_listed() -> None:
 
 def test_unknown_client_is_still_an_error() -> None:
     assert "error" in _call(NOT_FOUND, 99999)
+
+
+def test_client_ids_schema_declares_integer_items() -> None:
+    async def run() -> Dict[str, Any]:
+        async with Client(mcp_server.mcp) as client:
+            tools = await client.list_tools()
+        return next(t.input_schema for t in tools if t.name == "get_client_accts")
+
+    client_ids = asyncio.run(run())["properties"]["clientIds"]
+    assert client_ids["type"] == "array"
+    assert client_ids["items"] == {"type": "integer"}
+
+
+def test_client_ids_list_resolves_first_id() -> None:
+    fn = getattr(mcp_server.get_client_accts, "fn", mcp_server.get_client_accts)
+    with patch.object(fineract_client, "execute_get", return_value={}) as get:
+        result = fn(clientIds=[1500])
+    get.assert_called_once_with("clients/1500/accounts")
+    assert result["resolvedClientId"] == 1500
