@@ -7,6 +7,8 @@
 Tests for the domain-aware action mapper and generate_suggestions.
 """
 
+import pytest
+
 from core.action_mapper import get_actions_for_status
 from core.suggestion_engine import generate_suggestions
 
@@ -109,3 +111,51 @@ def test_empty_data_returns_no_suggestions():
 
 def test_unknown_intent_returns_no_suggestions():
     assert generate_suggestions("no_such_intent", {"loanId": 1}) == []
+
+
+@pytest.mark.parametrize("intent, key, status", [
+    ("get_loan_details", "loanId", "Active"),
+    ("get_loan_details", "loanId", "Pending Approval"),
+    ("get_client_details", "clientId", "Inactive"),
+    ("get_savings_account", "savingsId", "Active"),
+])
+def test_raw_and_flat_details_agree(intent, key, status):
+    """Raw Fineract details should give the same hints as an MCP summary."""
+    raw = {"id": 31, "status": {"value": status}}
+    expected = generate_suggestions(intent, {key: 31, "status": status})
+    assert expected
+    assert generate_suggestions(intent, raw) == expected
+
+
+@pytest.mark.parametrize("intent", ["get_client_details", "get_loan_details", "get_savings_account"])
+def test_no_action_without_a_target(intent):
+    """Do not offer actions on missing targets or on an error response."""
+    assert generate_suggestions(intent, {"status": "Active"}) == []
+    assert generate_suggestions(intent, {"error": "Unavailable", "id": 1, "status": "Active"}) == []
+
+
+def test_overdue_skips_missing_ids_and_keeps_valid_rows():
+    """One unusable entry should not remove other loans' suggestions."""
+    loans = [{"loanId": None}, {"id": 42}, {}, {"loanId": "55"}]
+    actual = generate_suggestions("get_overdue_loans", {"overdueLoans": loans})
+    assert actual == generate_suggestions("get_overdue_loans", [{"loanId": 42}, {"loanId": 55}])
+
+
+def test_malformed_nested_status_is_not_actionable():
+    """An unknown status shape should not crash the loan suggestion engine."""
+    assert generate_suggestions("get_loan_details", {"id": 42, "status": {"value": 300}}) == []
+
+
+@pytest.mark.parametrize("target", [True, -1, 0, "00", "invalid", [], {}])
+def test_invalid_target_is_skipped(target):
+    """Invalid identifiers should never be rendered into account prompts."""
+    assert generate_suggestions("get_savings_account", {"id": target}) == []
+
+
+def test_summary_id_takes_precedence():
+    """Prefer the ID for the requested domain when both fields are populated."""
+    record = {"loanId": 31, "id": 45, "status": "Active"}
+    assert generate_suggestions("get_loan_details", record) == [
+        "Make a repayment for loan 31",
+        "View repayment schedule for loan 31",
+    ]
