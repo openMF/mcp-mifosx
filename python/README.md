@@ -36,6 +36,9 @@ This is the **Server**, not a client or agent. It does one thing well: translate
 ```bash
 git clone https://github.com/openMF/mcp-mifosx.git
 cd mcp-mifosx/python
+python -m venv .venv
+source .venv/bin/activate        # macOS/Linux
+# .venv\Scripts\Activate.ps1     # Windows PowerShell
 pip install -r requirements.txt
 ```
 
