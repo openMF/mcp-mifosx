@@ -45,8 +45,9 @@ def test_updates_only_requested_terms(pending_loan, changes, expected):
         fineract_client, "execute_put", return_value={"resourceId": 5}
     ) as put:
         assert update_loan.func(5, **changes) == {"resourceId": 5}
-    # loanType is the one field Fineract requires on every modify.
-    put.assert_called_once_with("loans/5", {**expected, "loanType": "individual"})
+    # Fineract requires loanType and productId on every modify, so the loan's own
+    # product (17) is sent unless the caller asked for another one.
+    put.assert_called_once_with("loans/5", {"productId": 17, **expected, "loanType": "individual"})
 
 
 @pytest.mark.parametrize("code, expected", [
@@ -64,10 +65,13 @@ def test_sends_the_loan_type_the_loan_already_has(pending_loan, code, expected):
 
 
 def test_update_passes_fineract_modify_validation(pending_loan):
-    # LoanApplicationValidator.validateForModify rejects a body without loanType.
+    # Fineract rejects a body without loanType, and fails to look up the product
+    # when productId is missing.
     def put(endpoint, payload):
         if not payload.get("loanType"):
             return {"error": "Validation Error: The parameter `loanType` is mandatory.", "status_code": 400}
+        if not payload.get("productId"):
+            return {"error": "Validation Error: The request caused a data integrity issue to be fired by the database."}
         return {"resourceId": 5, "loanId": 5}
 
     with patch.object(fineract_client, "execute_get", return_value=pending_loan), patch.object(
@@ -82,7 +86,16 @@ def test_does_not_guess_a_loan_type_the_loan_does_not_report(pending_loan):
         fineract_client, "execute_put", return_value={"resourceId": 5}
     ) as put:
         update_loan.func(5, principal=2500)
-    put.assert_called_once_with("loans/5", {"locale": "en", "principal": "2500"})
+    put.assert_called_once_with("loans/5", {"locale": "en", "principal": "2500", "productId": 17})
+
+
+def test_does_not_guess_a_product_the_loan_does_not_report(pending_loan):
+    del pending_loan["loanProductId"]
+    with patch.object(fineract_client, "execute_get", return_value=pending_loan), patch.object(
+        fineract_client, "execute_put", return_value={"resourceId": 5}
+    ) as put:
+        update_loan.func(5, principal=2500)
+    put.assert_called_once_with("loans/5", {"locale": "en", "principal": "2500", "loanType": "individual"})
 
 
 def test_no_changes_does_not_write(pending_loan):
