@@ -34,6 +34,8 @@ type BaseToolDef struct {
 	EndpointURL string
 	Params      []ToolParam
 	Handler     func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error)
+	// Validate checks the arguments before a generic tool calls Fineract.
+	Validate func(args map[string]any) error
 }
 
 type ToolParam struct {
@@ -99,6 +101,11 @@ func (r *Registry) registerTools(defs []BaseToolDef) {
 			args, ok := req.Params.Arguments.(map[string]interface{})
 			if !ok {
 				return mcp.NewToolResultError("Arguments must be a JSON object"), nil
+			}
+			if d.Validate != nil {
+				if err := d.Validate(args); err != nil {
+					return mcp.NewToolResultError(fmt.Sprintf("invalid %s arguments: %v", d.Name, err)), nil
+				}
 			}
 
 			for _, p := range d.Params {
