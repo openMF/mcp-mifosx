@@ -19,7 +19,10 @@ func GetGroupToolDefs() []BaseToolDef {
 			Method: "POST", EndpointURL: "groups", Params: []ToolParam{
 				{Name: "name", Type: "string", Required: true, IsBodyVar: true},
 				{Name: "officeId", Type: "number", Required: true, IsBodyVar: true},
+				{Name: "active", Type: "boolean", Required: true, IsBodyVar: true, Description: "false creates it as pending, true also needs activationDate"},
+				{Name: "activationDate", Type: "string", Required: false, IsBodyVar: true, Description: "yyyy-MM-dd, required when active is true"},
 			},
+			Validate: validateActivation,
 		},
 		{
 			Name: "activate_group", Description: "Activate group",
@@ -88,7 +91,10 @@ func GetGroupToolDefs() []BaseToolDef {
 			Method: "POST", EndpointURL: "centers", Params: []ToolParam{
 				{Name: "name", Type: "string", Required: true, IsBodyVar: true},
 				{Name: "officeId", Type: "number", Required: true, IsBodyVar: true},
+				{Name: "active", Type: "boolean", Required: true, IsBodyVar: true, Description: "false creates it as pending, true also needs activationDate"},
+				{Name: "activationDate", Type: "string", Required: false, IsBodyVar: true, Description: "yyyy-MM-dd, required when active is true"},
 			},
+			Validate: validateActivation,
 		},
 	}
 }

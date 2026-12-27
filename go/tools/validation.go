@@ -5,8 +5,10 @@
 package tools
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
+	"time"
 )
 
 func FormatAmount(amount interface{}) (string, error) {
@@ -33,4 +35,27 @@ func FormatAmount(amount interface{}) (string, error) {
 	}
 
 	return fmt.Sprintf("%.2f", val), nil
+}
+
+// validateActivation checks the active flag and the activation date of a new group or center.
+func validateActivation(args map[string]any) error {
+	active, ok := args["active"].(bool)
+	if !ok {
+		return errors.New("active must be true or false")
+	}
+	value := args["activationDate"]
+	if value == nil {
+		if active {
+			return errors.New("activationDate is required when active is true")
+		}
+		return nil
+	}
+	date, ok := value.(string)
+	if !ok {
+		return errors.New("activationDate must be a yyyy-MM-dd date")
+	}
+	if _, err := time.Parse(time.DateOnly, date); err != nil {
+		return fmt.Errorf("activationDate must be a yyyy-MM-dd date: %w", err)
+	}
+	return nil
 }
