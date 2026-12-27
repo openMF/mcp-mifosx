@@ -27,6 +27,7 @@ import org.community.mifos.agentic.loan.openfn.OpenFnClient.OpenFnException;
 import org.community.mifos.agentic.loan.openfn.OpenFnClient.OpenFnTriggerResult;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
@@ -68,6 +69,7 @@ public class LoanOrchestrationService {
     private final LocalUnderwritingService localUnderwriting;
     private final LoanProperties loanProps;
     private final OpenFnProperties openFnProps;
+    private final TamperEvidentAuditService auditService;
 
     public LoanOrchestrationService(
             LoanCaseStore store,
@@ -75,11 +77,23 @@ public class LoanOrchestrationService {
             LocalUnderwritingService localUnderwriting,
             LoanProperties loanProps,
             OpenFnProperties openFnProps) {
+        this(store, openFnClient, localUnderwriting, loanProps, openFnProps, null);
+    }
+
+    @Autowired
+    public LoanOrchestrationService(
+            LoanCaseStore store,
+            OpenFnClient openFnClient,
+            LocalUnderwritingService localUnderwriting,
+            LoanProperties loanProps,
+            OpenFnProperties openFnProps,
+            TamperEvidentAuditService auditService) {
         this.store = store;
         this.openFnClient = openFnClient;
         this.localUnderwriting = localUnderwriting;
         this.loanProps = loanProps;
         this.openFnProps = openFnProps;
+        this.auditService = auditService;
     }
 
     public Map<String, Object> submit(SubmitLoanRequest req) {
@@ -122,6 +136,8 @@ public class LoanOrchestrationService {
             state.setOpenfnRunId(result.runId());
             state.setOpenfnWorkOrderId(result.workOrderId());
             state.setStatus(LoanCaseState.Status.OPENFN_TRIGGERED);
+            store.save(state);
+            audit(workflowId, "LOAN_SUBMITTED", "gateway", Map.of("status", state.getStatus().name()));
             log.info("OpenFn loan-submit triggered workflowId={} runId={} workOrderId={}",
                     workflowId, result.runId(), result.workOrderId());
 
@@ -136,6 +152,7 @@ public class LoanOrchestrationService {
             if (!loanProps.isLocalFallbackEnabled()) {
                 state.setStatus(LoanCaseState.Status.FAILED);
                 state.setErrorMessage(ex.getMessage());
+                store.save(state);
                 throw ex;
             }
             log.warn("OpenFn unavailable – running local underwriting fallback for {}", workflowId);
@@ -145,6 +162,8 @@ public class LoanOrchestrationService {
             state.setStatus(LoanCaseState.Status.PENDING_HUMAN_REVIEW);
             // mark that we used local path
             state.getIntermediate().put("fallback", true);
+            store.save(state);
+            audit(workflowId, "LOAN_SUBMITTED", "gateway", Map.of("status", state.getStatus().name(), "fallback", true));
 
             return Map.of(
                     "workflowId", workflowId,
@@ -258,6 +277,10 @@ public class LoanOrchestrationService {
             state.setStatus(LoanCaseState.Status.COMPLETED);
         }
 
+        store.save(state);
+        audit(workflowId, "APPROVE".equals(action) ? "HITL_APPROVED" : "HITL_REJECTED",
+                "underwriter", Map.of("status", state.getStatus().name()));
+
         return Map.of(
                 "workflowId", workflowId,
                 "action", action,
@@ -268,8 +291,14 @@ public class LoanOrchestrationService {
 
     public void documentsUploaded(String workflowId, List<String> paths) {
         LoanCaseState state = require(workflowId);
-        if (paths != null) {
-            state.getDocumentPaths().addAll(paths);
+        state.getLock().lock();
+        try {
+            if (paths != null) {
+                state.getDocumentPaths().addAll(paths);
+                store.save(state);
+            }
+        } finally {
+            state.getLock().unlock();
         }
     }
 
@@ -316,6 +345,9 @@ public class LoanOrchestrationService {
         // A slow run may call back after the case was marked FAILED.
         state.setErrorMessage(null);
         state.setStatus(LoanCaseState.Status.PENDING_HUMAN_REVIEW);
+        store.save(state);
+        audit(workflowId, "CALLBACK_UNDERWRITING", "openfn",
+                Map.of("recommendation", nullToEmpty(decision.getRecommendation())));
         log.info("Underwriting complete for {} → PENDING_HUMAN_REVIEW (rec={})",
                 workflowId, decision.getRecommendation());
     }
@@ -363,6 +395,8 @@ public class LoanOrchestrationService {
             state.setErrorMessage("Fineract write-back failed: " + error);
             state.setFinalResult(decision);
             state.setStatus(LoanCaseState.Status.FAILED);
+            store.save(state);
+            audit(workflowId, "FINERACT_WRITEBACK_FAILED", "openfn", Map.of("status", "FAILED"));
             log.warn("Fineract write-back failed for {}: {}", workflowId, error);
             return;
         }
@@ -371,6 +405,8 @@ public class LoanOrchestrationService {
         state.setErrorMessage(null);
         state.setFinalResult(decision);
         state.setStatus(LoanCaseState.Status.COMPLETED);
+        store.save(state);
+        audit(workflowId, "FINERACT_WRITEBACK_COMPLETED", "openfn", Map.of("status", "COMPLETED"));
         log.info("Fineract write-back complete for {}", workflowId);
     }
 
@@ -401,6 +437,7 @@ public class LoanOrchestrationService {
             if (body.get("data") instanceof Map<?, ?> data) {
                 state.getIntermediate().putAll((Map<String, Object>) data);
             }
+            store.save(state);
         } finally {
             state.getLock().unlock();
         }
@@ -472,6 +509,8 @@ public class LoanOrchestrationService {
                         "No result from OpenFn after %d minutes in %s (run %s); check the run in Lightning.%s",
                         timeout.toMinutes(), status, state.getOpenfnRunId(), retry));
                 state.setStatus(LoanCaseState.Status.FAILED);
+                store.save(state);
+                audit(state.getWorkflowId(), "CASE_STALLED", "scheduler", Map.of("previousStatus", status.name()));
                 log.warn("Case {} made no progress for {} minutes in {} (run {}); marked FAILED",
                         state.getWorkflowId(), timeout.toMinutes(), status, state.getOpenfnRunId());
                 failed++;
@@ -480,6 +519,12 @@ public class LoanOrchestrationService {
             }
         }
         return failed;
+    }
+
+    private void audit(String workflowId, String action, String actor, Map<String, Object> metadata) {
+        if (auditService != null) {
+            auditService.record(workflowId, action, actor, metadata);
+        }
     }
 
     // ------------------------------------------------------------------

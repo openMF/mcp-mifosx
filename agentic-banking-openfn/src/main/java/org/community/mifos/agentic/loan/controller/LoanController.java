@@ -6,31 +6,66 @@
  */
 package org.community.mifos.agentic.loan.controller;
 
+import jakarta.validation.Valid;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import org.community.mifos.agentic.loan.dto.HumanReviewRequest;
 import org.community.mifos.agentic.loan.dto.SubmitLoanRequest;
 import org.community.mifos.agentic.loan.model.LoanDecision;
+import org.community.mifos.agentic.loan.service.IdempotencyService;
+import org.community.mifos.agentic.loan.service.IdempotencyService.CachedResponse;
+import org.community.mifos.agentic.loan.service.IdempotencyService.IdempotencyConflictException;
 import org.community.mifos.agentic.loan.service.LoanOrchestrationService;
-import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
-
-import java.util.List;
-import java.util.Map;
 
 @RestController
 @RequestMapping("/api/loans")
 public class LoanController {
 
     private final LoanOrchestrationService orchestration;
+    private final IdempotencyService idempotencyService;
 
-    public LoanController(LoanOrchestrationService orchestration) {
+    public LoanController(
+            LoanOrchestrationService orchestration,
+            IdempotencyService idempotencyService) {
         this.orchestration = orchestration;
+        this.idempotencyService = idempotencyService;
     }
 
     @PostMapping("/submit")
-    public ResponseEntity<Map<String, Object>> submit(@Valid @RequestBody SubmitLoanRequest req) {
+    public ResponseEntity<Map<String, Object>> submit(
+            @RequestHeader(value = IdempotencyService.HEADER_NAME, required = false) String rawIdempotencyKey,
+            @Valid @RequestBody SubmitLoanRequest req) {
+        String key;
+        try {
+            key = idempotencyService.normalizeKey(rawIdempotencyKey);
+        } catch (IllegalArgumentException ex) {
+            return ResponseEntity.badRequest().body(Map.of("error", ex.getMessage()));
+        }
+
+        String scope = "POST:/api/loans/submit";
+        String reqHash = key != null ? idempotencyService.hashRequest(req) : null;
+        if (key != null) {
+            try {
+                Optional<CachedResponse> cached = idempotencyService.findExisting(key, scope, reqHash);
+                if (cached.isPresent()) {
+                    return ResponseEntity.status(cached.get().httpStatus())
+                            .header(IdempotencyService.REPLAYED_HEADER, "true")
+                            .body(cached.get().body());
+                }
+            } catch (IdempotencyConflictException ex) {
+                return ResponseEntity.status(HttpStatus.CONFLICT)
+                        .body(Map.of("error", "idempotency_key_conflict", "message", ex.getMessage()));
+            }
+        }
+
         Map<String, Object> body = orchestration.submit(req);
+        if (key != null) {
+            idempotencyService.store(key, scope, reqHash, HttpStatus.ACCEPTED.value(), body);
+        }
         return ResponseEntity.accepted().body(body);
     }
 
@@ -59,9 +94,37 @@ public class LoanController {
     @PostMapping("/{workflowId}/review")
     public ResponseEntity<Map<String, Object>> review(
             @PathVariable String workflowId,
+            @RequestHeader(value = IdempotencyService.HEADER_NAME, required = false) String rawIdempotencyKey,
             @Valid @RequestBody HumanReviewRequest req) {
+        String key;
         try {
-            return ResponseEntity.ok(orchestration.humanReview(workflowId, req));
+            key = idempotencyService.normalizeKey(rawIdempotencyKey);
+        } catch (IllegalArgumentException ex) {
+            return ResponseEntity.badRequest().body(Map.of("error", ex.getMessage()));
+        }
+
+        String scope = "POST:/api/loans/" + workflowId + "/review";
+        String reqHash = key != null ? idempotencyService.hashRequest(req) : null;
+        if (key != null) {
+            try {
+                Optional<CachedResponse> cached = idempotencyService.findExisting(key, scope, reqHash);
+                if (cached.isPresent()) {
+                    return ResponseEntity.status(cached.get().httpStatus())
+                            .header(IdempotencyService.REPLAYED_HEADER, "true")
+                            .body(cached.get().body());
+                }
+            } catch (IdempotencyConflictException ex) {
+                return ResponseEntity.status(HttpStatus.CONFLICT)
+                        .body(Map.of("error", "idempotency_key_conflict", "message", ex.getMessage()));
+            }
+        }
+
+        try {
+            Map<String, Object> body = orchestration.humanReview(workflowId, req);
+            if (key != null) {
+                idempotencyService.store(key, scope, reqHash, HttpStatus.OK.value(), body);
+            }
+            return ResponseEntity.ok(body);
         } catch (IllegalArgumentException ex) {
             return ResponseEntity.notFound().build();
         } catch (IllegalStateException ex) {

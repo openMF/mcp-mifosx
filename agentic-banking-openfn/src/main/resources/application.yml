@@ -4,6 +4,13 @@ server:
 spring:
   application:
     name: agentic-banking-openfn
+  datasource:
+    url: ${GATEWAY_DB_URL:jdbc:h2:mem:gateway;DB_CLOSE_DELAY=-1}
+    username: ${GATEWAY_DB_USER:sa}
+    password: ${GATEWAY_DB_PASSWORD:}
+  sql:
+    init:
+      mode: always
 
 management:
   endpoints:
