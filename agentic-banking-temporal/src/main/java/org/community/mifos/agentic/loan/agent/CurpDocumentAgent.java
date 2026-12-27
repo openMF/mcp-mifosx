@@ -370,7 +370,8 @@ public class CurpDocumentAgent {
     }
 
 
-    private void mergeExtraction(CurpDocument doc, String visionRaw) {
+    // Package-private for CurpDocumentAgentTest
+    void mergeExtraction(CurpDocument doc, String visionRaw) {
         if (visionRaw == null || visionRaw.isBlank()) {
             log.warn("Vision returned empty text – cannot extract CURP fields");
             return;
@@ -384,6 +385,8 @@ public class CurpDocumentAgent {
                 .trim();
 
         boolean parsed = false;
+        // The model's own yes or no on the certification; null when it gave none
+        Boolean modelVerified = null;
         try {
             int s = cleaned.indexOf('{');
             int e = cleaned.lastIndexOf('}');
@@ -414,12 +417,7 @@ public class CurpDocumentAgent {
                         }
                     }
                 }
-                if (n.has("civilRegistryVerified")) {
-                    doc.setCivilRegistryVerified(n.get("civilRegistryVerified").asBoolean(false));
-                } else if (n.has("verificado") || n.has("certificada")) {
-                    JsonNode v = n.has("verificado") ? n.get("verificado") : n.get("certificada");
-                    doc.setCivilRegistryVerified(v.asBoolean(false));
-                }
+                modelVerified = yesOrNo(n, "civilRegistryVerified", "verificado", "certificada");
                 if (n.has("confidence")) {
                     doc.setConfidence(n.get("confidence").asDouble(0.8));
                 }
@@ -492,20 +490,23 @@ public class CurpDocumentAgent {
             }
         }
 
-        // Strict: must see official RENAPO phrase
-        // "CURP Certificada: verificada con el Registro Civil"
-        // Check if the phrase exists in the raw text (fallback only)
-        boolean phraseFoundInRaw = containsCurpCertificadaPhrase(cleaned) 
-                || containsCurpCertificadaPhrase(visionRaw);
-                
-        // Trust the model's JSON extraction if it explicitly set it to true.
-        // Otherwise, fallback to the raw text phrase detection.
-        if (doc.isCivilRegistryVerified()) {
-            log.info("CURP certification verified via JSON extraction");
-        } else if (phraseFoundInRaw) {
+        // Certification: the official RENAPO phrase
+        // "CURP Certificada: verificada con el Registro Civil".
+        // The model's own true or false stands. The phrases in the raw text
+        // decide only when it gave neither: its answer may quote them from
+        // the prompt, so they cannot overrule a false.
+        if (modelVerified != null) {
+            doc.setCivilRegistryVerified(modelVerified);
+            if (modelVerified) {
+                log.info("CURP certification verified via JSON extraction");
+            } else {
+                log.warn("CURP certification: the model answered not certified");
+            }
+        } else if (containsCurpCertificadaPhrase(cleaned) || containsCurpCertificadaPhrase(visionRaw)) {
             doc.setCivilRegistryVerified(true);
-            log.info("CURP certification phrase detected in raw text fallback");
+            log.info("CURP certification phrase detected in raw text fallback (no answer from the model)");
         } else {
+            doc.setCivilRegistryVerified(false);
             log.warn("CURP certification phrase NOT found (required: CURP Certificada: verificada con el Registro Civil)");
         }
 
@@ -517,6 +518,32 @@ public class CurpDocumentAgent {
             if (doc.isCivilRegistryVerified()) c += 0.05;
             doc.setConfidence(Math.min(c, 0.99));
         }
+    }
+
+    /**
+     * The first of the keys that holds a yes or no: a JSON boolean, or the text
+     * "true" or "false". Null when none does (missing, null, or anything else).
+     */
+    private static Boolean yesOrNo(JsonNode n, String... keys) {
+        for (String k : keys) {
+            JsonNode v = n.get(k);
+            if (v == null) {
+                continue;
+            }
+            if (v.isBoolean()) {
+                return v.booleanValue();
+            }
+            if (v.isTextual()) {
+                String t = v.asText().trim();
+                if ("true".equalsIgnoreCase(t)) {
+                    return Boolean.TRUE;
+                }
+                if ("false".equalsIgnoreCase(t)) {
+                    return Boolean.FALSE;
+                }
+            }
+        }
+        return null;
     }
 
     private static String firstText(JsonNode n, String... keys) {

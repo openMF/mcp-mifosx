@@ -124,16 +124,11 @@ npm run android
 
 ## GPU Acceleration
 
-GPU offloading is configured in `android/app/build.gradle`:
+`@pocketpalai/llama.rn` (`0.8.1-0`) ships prebuilt Android JNI libraries — including `librnllama_v8_2_dotprod_i8mm_opencl.so` compiled with Adreno OpenCL kernels (`-DLM_GGML_USE_OPENCL -DLM_GGML_OPENCL_USE_ADRENO_KERNELS -DLM_GGML_OPENCL_SOA_Q`):
 
-```gradle
-externalNativeBuild {
-    cmake {
-        arguments "-DGGML_OPENCL=ON"
-        arguments "-DGGML_OPENCL_ADRENO_LARGE_BUFFER=ON"
-    }
-}
-```
+- **`android/gradle.properties`**: sets `reactNativeArchitectures=arm64-v8a,x86_64` and `rnllamaBuildFromSource=false` (toggle to `true` to rebuild from C++ source via CMake).
+- **`android/app/src/main/AndroidManifest.xml`**: declares `<uses-native-library android:name="libOpenCL.so" android:required="false" />` so Android 12+ linker namespaces permit loading the Qualcomm Adreno OpenCL driver while allowing CPU fallback on non-OpenCL devices.
+- **Runtime inspection**: `ModelStore.loadModel()` records and logs `ctx.androidLib`, `ctx.gpu`, `ctx.gpuDevice`, and `ctx.reasonNoGPU`.
 
 The `DeviceGate` automatically determines GPU layer count based on device capabilities. CPU-only fallback is always available.
 

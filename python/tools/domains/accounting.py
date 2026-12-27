@@ -24,16 +24,28 @@ def list_gl_accounts(type: int = None):
     return fineract_client.execute_get(endpoint)
 
 @tool
-def get_journal_entries(account_id: int = None, transaction_id: str = None):
-    """Answers: 'Show me the ledger for account #5' or 'Show details for txn LDGR-123'"""
-    endpoint = "journalentries"
-    params = []
-    if account_id: params.append(f"glAccountId={account_id}")
-    if transaction_id: params.append(f"transactionId={transaction_id}")
-    if params: endpoint += "?" + "&".join(params)
+def get_journal_entries(
+    account_id: int = None,
+    transaction_id: str = None,
+    offset: int | None = None,
+    limit: int | None = None,
+):
+    """List journal entries by account or transaction ID, with optional pagination."""
+    if offset is not None and offset < 0:
+        return {"error": "offset must be zero or greater."}
+
+    params = {}
+    if account_id:
+        params["glAccountId"] = account_id
+    if transaction_id:
+        params["transactionId"] = transaction_id
+    if offset is not None:
+        params["offset"] = offset
+    if limit is not None:
+        params["limit"] = limit
 
     logger.info("[Tool] Fetching Journal Entries...")
-    return fineract_client.execute_get(endpoint)
+    return fineract_client.execute_get("journalentries", params=params)
 
 def _validate_journal_items(items: list, label: str) -> dict | None:
     for item in items:

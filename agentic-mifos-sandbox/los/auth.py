@@ -27,7 +27,7 @@ ACTIONS = {
     "consent": "record consents",
     "opt_out": "record opt-outs",
     "register": "record registrations",
-    "claim": "claim an opportunity for registration and release it",
+    "claim": "claim an opportunity for registration, and keep or release the claim",
     "events": "read the audit trail",
     "upload": "upload documents",
     "documents": "list documents",
@@ -74,7 +74,8 @@ CALLERS = {
     # documents and its audit trail (for Credit's note in Fineract), and the
     # identity document's image it attaches to the Fineract client, and records
     # the Fineract client and loan application it created. Moves no stage itself. It claims
-    # the opportunity before it writes to Fineract, and releases the claim if it stops.
+    # the opportunity before it writes to Fineract, and releases the claim if it stops, or
+    # keeps it if it fails once the loan application may exist.
     "registration": Permissions(frozenset({"read", "documents", "document_content", "events", "register", "claim"})),
     # The OpenFn assessment workflow: reads an opportunity in assessing and records
     # its assessment, whose only move is a reject to paused. Approving is a proposal

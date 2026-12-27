@@ -483,8 +483,10 @@ def claim_seconds() -> int:
 def claim_registration(who: Annotated[auth.Who, auth.change("claim")], opportunity_id: UUID, con: Con):
     """Claims a qualified opportunity for registration, before it writes to Fineract. Until the registration is
     recorded, the claim released, or `claimed_until`, the stage and the CURP, name, amount, currency and term cannot
-    change (409), so a discard or an edit cannot leave in Fineract what the LOS would then refuse. Each run has its
-    own claim, and the opportunity is held while any is live. Refused (409) unless the opportunity is qualified."""
+    change (409), so a discard or an edit cannot leave in Fineract what the LOS would then refuse. One run writes at a
+    time: refused (409) while another run's claim is live and running, naming when it ends. Each run has its own
+    claim, and the opportunity is held while any is live, a kept one included. Refused (409) unless the opportunity
+    is qualified."""
     claim_id, opportunity = store.claim_registration(con, opportunity_id, claim_seconds(), who.actor)
     return {"claim_id": claim_id, "claimed_until": opportunity["registration_claimed_until"], "opportunity": opportunity}
 
@@ -495,6 +497,15 @@ def release_registration(who: Annotated[auth.Who, auth.change("claim")], opportu
     """Releases a run's claim when it stopped before recording the registration (`reason_code`, e.g.
     needs_review). Only that run's: another run's claim still holds the opportunity."""
     return store.release_registration(con, opportunity_id, claim_id, reason_code, who.actor)
+
+
+@app.post("/opportunities/{opportunity_id}/registration/claim/{claim_id}/keep", response_model=Opportunity)
+def keep_registration(who: Annotated[auth.Who, auth.change("claim")], opportunity_id: UUID, claim_id: UUID, con: Con,
+                      reason_code: ReasonCode | None = None):
+    """Keeps a run's claim when it failed once its loan application may exist in Fineract (`reason_code`, e.g.
+    error): the opportunity stays held until the claim expires or a registration is recorded, but a registration
+    asked again may claim it, reuse the loan and record it. An unknown, released or expired claim changes nothing."""
+    return store.keep_registration(con, opportunity_id, claim_id, reason_code, who.actor)
 
 
 # The image is the request body; /docs offers a file picker for it.

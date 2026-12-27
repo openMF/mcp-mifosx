@@ -3,6 +3,9 @@ import {
   MODEL_REGISTRY,
   getModelById,
   getDefaultModel,
+  validateModelConfig,
+  getModelsForRam,
+  isModelRuntimeCompatible,
 } from '../ModelRegistry';
 
 describe('ModelRegistry', () => {
@@ -47,5 +50,40 @@ describe('ModelRegistry', () => {
     expect(defaultModel).toBeDefined();
     expect(defaultModel.id).toBe('clef-flash-q4km');
     expect(defaultModel.architecture).toBe('Qwen3.5');
+  });
+
+  it('passes validateModelConfig for every registered model', () => {
+    for (const model of MODEL_REGISTRY) {
+      expect(validateModelConfig(model)).toEqual([]);
+    }
+  });
+
+  it('detects invalid ModelConfig fields in validateModelConfig', () => {
+    const invalid = {
+      ...getDefaultModel(),
+      ggufFilename: 'bad-file.bin',
+      sha256: 'not-a-valid-sha256',
+      recommendedContextLength: 999999,
+    };
+    const errors = validateModelConfig(invalid);
+    expect(errors.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('filters models by runtime compatibility and minimum RAM floor via getModelsForRam', () => {
+    expect(getModelsForRam(3)).toEqual([]);
+    expect(getModelsForRam(4).map(m => m.id)).toEqual(['qwen25-1.5b-q4km']);
+    expect(getModelsForRam(8).map(m => m.id)).toEqual(['qwen25-1.5b-q4km']);
+  });
+
+  it('rejects Clef-Flash entries on llama.rn runtime without Clef architecture support', () => {
+    const clefQ4km = getModelById('clef-flash-q4km')!;
+    const clefQ4ks = getModelById('clef-flash-q4km-small')!;
+    const qwen25 = getModelById('qwen25-1.5b-q4km')!;
+
+    expect(validateModelConfig(clefQ4km)).toEqual([]);
+    expect(validateModelConfig(clefQ4ks)).toEqual([]);
+    expect(isModelRuntimeCompatible(clefQ4km)).toBe(false);
+    expect(isModelRuntimeCompatible(clefQ4ks)).toBe(false);
+    expect(isModelRuntimeCompatible(qwen25)).toBe(true);
   });
 });
