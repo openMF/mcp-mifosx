@@ -5,6 +5,7 @@
 package server
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -31,7 +32,7 @@ func TestGetRepaymentScheduleReadsTheLoansScheduleAssociation(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		if _, err := w.Write([]byte(loan)); err != nil {
-			t.Errorf("write loan response: %v", err)
+			t.Error(fmt.Errorf("write loan response: %w", err))
 		}
 	}))
 	defer bank.Close()
@@ -39,11 +40,11 @@ func TestGetRepaymentScheduleReadsTheLoansScheduleAssociation(t *testing.T) {
 	srv := NewMifosMcpServer(&adapter.FineractClient{BaseURL: bank.URL, HTTP: bank.Client()})
 	local, err := client.NewInProcessClient(srv.MCPServer)
 	if err != nil {
-		t.Fatalf("create MCP client: %v", err)
+		t.Fatal(fmt.Errorf("create MCP client: %w", err))
 	}
 	defer func() {
 		if err := local.Close(); err != nil {
-			t.Errorf("close MCP client: %v", err)
+			t.Error(fmt.Errorf("close MCP client: %w", err))
 		}
 	}()
 
@@ -51,14 +52,14 @@ func TestGetRepaymentScheduleReadsTheLoansScheduleAssociation(t *testing.T) {
 	init.Params.ProtocolVersion = mcp.LATEST_PROTOCOL_VERSION
 	init.Params.ClientInfo = mcp.Implementation{Name: "repayment-schedule-test", Version: "1"}
 	if _, err := local.Initialize(t.Context(), init); err != nil {
-		t.Fatalf("initialize MCP client: %v", err)
+		t.Fatal(fmt.Errorf("initialize MCP client: %w", err))
 	}
 
 	result, err := local.CallTool(t.Context(), mcp.CallToolRequest{Params: mcp.CallToolParams{
 		Name: "get_repayment_schedule", Arguments: map[string]any{"loanId": 9},
 	}})
 	if err != nil {
-		t.Fatalf("call get_repayment_schedule: %v", err)
+		t.Fatal(fmt.Errorf("call get_repayment_schedule: %w", err))
 	}
 	if calls.Load() != 1 {
 		t.Errorf("sent %d requests, want 1", calls.Load())
