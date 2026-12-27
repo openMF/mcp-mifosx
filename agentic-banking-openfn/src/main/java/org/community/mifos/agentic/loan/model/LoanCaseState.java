@@ -41,7 +41,8 @@ public class LoanCaseState {
     private String humanAction;
     private String humanComments;
     private String errorMessage;
-    private final Instant createdAt = Instant.now();
+    private long version = 0L;
+    private Instant createdAt = Instant.now();
     private volatile Instant updatedAt = Instant.now();
     private final ReentrantLock lock = new ReentrantLock();
 
@@ -106,4 +107,17 @@ public class LoanCaseState {
 
     public Instant getCreatedAt() { return createdAt; }
     public Instant getUpdatedAt() { return updatedAt; }
+
+    public long getVersion() { return version; }
+    public void setVersion(long version) { this.version = version; }
+
+    /** Restores persisted timestamps when hydrating a case from durable storage. */
+    public void restoreTimestamps(Instant createdAt, Instant updatedAt) {
+        if (createdAt != null) {
+            this.createdAt = createdAt;
+        }
+        if (updatedAt != null) {
+            this.updatedAt = updatedAt;
+        }
+    }
 }
