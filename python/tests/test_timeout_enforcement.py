@@ -35,6 +35,18 @@ _ENV_EXAMPLE = _ROOT / ".env.example"
 _HTTP_METHODS = ("get", "post", "put", "delete")
 
 
+def _is_adapter_http_call(func: ast.Attribute) -> bool:
+    """Match ``requests.<verb>(...)`` or ``<session>.request(...)`` calls."""
+    if isinstance(func.value, ast.Name) and func.value.id == "requests" and func.attr in _HTTP_METHODS:
+        return True
+    if func.attr == "request":
+        if isinstance(func.value, ast.Name) and func.value.id == "session":
+            return True
+        if isinstance(func.value, ast.Call) and isinstance(func.value.func, ast.Attribute):
+            return func.value.func.attr == "_get_session"
+    return False
+
+
 def _request_calls(source: str) -> list[tuple[str, ast.Call]]:
     """Return every ``requests.<method>(...)`` call in the source.
 
@@ -60,10 +72,11 @@ def _request_calls(source: str) -> list[tuple[str, ast.Call]]:
         if not isinstance(node, ast.Call):
             continue
         func = node.func
-        if not isinstance(func, ast.Attribute) or not isinstance(func.value, ast.Name):
+        if not isinstance(func, ast.Attribute):
             continue
-        if func.value.id == "requests" and func.attr in _HTTP_METHODS:
-            calls.append((func.attr, node))
+        if _is_adapter_http_call(func):
+            name = func.attr if isinstance(func.value, ast.Name) and func.value.id == "requests" else "session.request"
+            calls.append((name, node))
     calls.sort(key=lambda item: item[1].lineno)
     return calls
 
@@ -88,7 +101,7 @@ def _offenders(source: str) -> list[str]:
         One entry per call missing a direct ``timeout=`` argument.
     """
     return [
-        f"requests.{method}"
+        f"requests.{method}" if method in _HTTP_METHODS else method
         for method, call in _request_calls(source)
         if not any(keyword.arg == "timeout" for keyword in call.keywords)
     ]
@@ -143,11 +156,11 @@ def test_a_timeout_inside_brackets_or_a_lambda_does_not_count() -> None:
     assert _offenders("requests.get(url, timeout=5, hooks={})") == []
 
 
-def test_the_timeout_scan_finds_all_four_methods() -> None:
-    """The scan sees every method it guards, so it cannot pass by finding nothing."""
+def test_the_timeout_scan_finds_all_adapter_http_calls() -> None:
+    """The scan sees the adapter's shared session.request call, so it cannot pass by finding nothing."""
     source = _ADAPTER.read_text(encoding="utf-8")
     found = {method for method, _ in _request_calls(source)}
-    assert found == set(_HTTP_METHODS), f"expected all of {_HTTP_METHODS}, found {sorted(found)}"
+    assert found == {"session.request"}, f"expected {{'session.request'}}, found {sorted(found)}"
 
 
 def test_every_environment_variable_is_documented() -> None:
