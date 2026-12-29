@@ -43,5 +43,4 @@ public class LoanProductApplication {
     Integer clientId;
     String loanType;
     Double principal;
-    String allowPartialPeriodInterestCalcualtion;
 }
