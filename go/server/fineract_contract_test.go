@@ -126,13 +126,10 @@ func knownContractBugs() map[string]knownBug {
 	}
 
 	return map[string]knownBug{
-		"contract/deposit_savings":      missingPaymentType,
-		"contract/withdraw_savings":     missingPaymentType,
-		"defaults/close_client":         {reason: "registry does not reject missing required closureReasonId before POST", violations: []string{"closureReasonId: required by Fineract, not sent"}},
-		"defaults/deposit_savings":      {reason: missingPaymentType.reason, violations: []string{"paymentTypeId: required by Fineract, not sent"}},
-		"defaults/withdraw_savings":     {reason: missingPaymentType.reason, violations: []string{"paymentTypeId: required by Fineract, not sent"}},
-		"defaults/apply_late_fee":       {reason: "registry does not reject missing required chargeId before POST", violations: []string{"chargeId: required by Fineract, not sent"}},
-		"defaults/apply_savings_charge": {reason: "registry does not reject missing required chargeId before POST", violations: []string{"chargeId: required by Fineract, not sent"}},
+		"contract/deposit_savings":  missingPaymentType,
+		"contract/withdraw_savings": missingPaymentType,
+		"defaults/deposit_savings":  {reason: missingPaymentType.reason, violations: []string{"paymentTypeId: required by Fineract, not sent"}},
+		"defaults/withdraw_savings": {reason: missingPaymentType.reason, violations: []string{"paymentTypeId: required by Fineract, not sent"}},
 	}
 }
 

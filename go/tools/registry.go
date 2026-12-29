@@ -110,9 +110,13 @@ func (r *Registry) registerTools(defs []BaseToolDef) {
 						val = "yyyy-MM-dd"
 					} else if p.Name == "locale" {
 						val = "en"
+					} else if p.Required {
+						return mcp.NewToolResultError(fmt.Sprintf("Missing required parameter: %s", p.Name)), nil
 					} else {
 						continue
 					}
+				} else if p.Required && isMissingRequiredValue(val) {
+					return mcp.NewToolResultError(fmt.Sprintf("Missing required parameter: %s", p.Name)), nil
 				}
 
 				if p.Name == "transactionAmount" || p.Name == "amount" {
@@ -208,3 +212,13 @@ func (r *Registry) RegisterAccountingTools() { r.registerTools(GetAccountingTool
 func (r *Registry) RegisterDocumentTools()   { r.registerTools(GetDocumentToolDefs()) }
 func (r *Registry) RegisterReportTools()     { r.registerTools(GetReportToolDefs()) }
 func (r *Registry) RegisterIdentityTools()   { r.registerTools(GetIdentityToolDefs()) }
+
+func isMissingRequiredValue(val any) bool {
+	if val == nil {
+		return true
+	}
+	if s, ok := val.(string); ok {
+		return strings.TrimSpace(s) == ""
+	}
+	return false
+}
