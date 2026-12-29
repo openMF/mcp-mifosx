@@ -44,6 +44,9 @@ type ToolParam struct {
 	IsPathVar   bool
 	IsQueryVar  bool
 	IsBodyVar   bool
+	// Items is the schema of each element of an "array" parameter. Without it the elements are
+	// numbers, or strings when the name has "name" or "query" in it.
+	Items map[string]any
 }
 
 type Registry struct {
@@ -76,7 +79,9 @@ func (r *Registry) registerTools(defs []BaseToolDef) {
 			} else if p.Type == "boolean" {
 				opts = append(opts, mcp.WithBoolean(p.Name, propOpts...))
 			} else if p.Type == "array" {
-				if strings.Contains(strings.ToLower(p.Name), "name") || strings.Contains(strings.ToLower(p.Name), "query") {
+				if p.Items != nil {
+					opts = append(opts, mcp.WithArray(p.Name, append(propOpts, mcp.Items(p.Items))...))
+				} else if strings.Contains(strings.ToLower(p.Name), "name") || strings.Contains(strings.ToLower(p.Name), "query") {
 					opts = append(opts, mcp.WithArray(p.Name, append(propOpts, mcp.WithStringItems())...))
 				} else {
 					opts = append(opts, mcp.WithArray(p.Name, append(propOpts, mcp.WithNumberItems())...))

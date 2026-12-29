@@ -4,6 +4,18 @@
 // file, You can obtain one at http://mozilla.org/MPL/2.0/.
 package tools
 
+// Fineract takes the credits and the debits of a journal entry as lists of these lines.
+func journalEntryLine() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"glAccountId": map[string]any{"type": "number"},
+			"amount":      map[string]any{"type": "number"},
+		},
+		"required": []string{"glAccountId", "amount"},
+	}
+}
+
 func GetAccountingToolDefs() []BaseToolDef {
 	return []BaseToolDef{
 		{
@@ -22,8 +34,8 @@ func GetAccountingToolDefs() []BaseToolDef {
 				{Name: "currencyCode", Type: "string", Required: true, IsBodyVar: true},
 				{Name: "dateFormat", Type: "string", Required: true, IsBodyVar: true},
 				{Name: "locale", Type: "string", Required: true, IsBodyVar: true},
-				{Name: "credits", Type: "string", Required: true, IsBodyVar: true},
-				{Name: "debits", Type: "string", Required: true, IsBodyVar: true},
+				{Name: "credits", Type: "array", Items: journalEntryLine(), Required: true, IsBodyVar: true},
+				{Name: "debits", Type: "array", Items: journalEntryLine(), Required: true, IsBodyVar: true},
 			},
 		},
 	}
