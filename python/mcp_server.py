@@ -577,6 +577,7 @@ def get_loan(loanId: int) -> dict:
         "outstandingBalance":  data.get("summary", {}).get("totalOutstanding"),
         "currency":            _currency(data),
         "interestRate_pct":    data.get("annualInterestRate"),
+        "annualInterestRate_pct": data.get("annualInterestRate"),
         "submittedDate":       _fmt_date(tl.get("submittedOnDate")),
         "approvedDate":        _fmt_date(tl.get("approvedOnDate")),
         "disbursedDate":       _fmt_date(tl.get("actualDisbursementDate")),
