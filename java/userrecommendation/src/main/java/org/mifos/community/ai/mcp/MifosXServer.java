@@ -299,8 +299,7 @@ public class MifosXServer {
         savingProductApplication.setInterestCalculationType(templateSavingApplication.get("interestCalculationType").get("id").asInt());
         savingProductApplication.setInterestCalculationDaysInYearType(templateSavingApplication.get("interestCalculationDaysInYearType").get("id").asInt());
         savingProductApplication.setWithdrawalFeeForTransfers(templateSavingApplication.get("withdrawalFeeForTransfers").asText());
-        savingProductApplication.setLockinPeriodFrequency(null);
-        savingProductApplication.setLockinPeriodFrequencyType(null);
+        // No lock-in in the request, so Fineract takes the lock-in of the product.
         savingProductApplication.setAllowOverdraft(templateSavingApplication.get("allowOverdraft").asText());
         savingProductApplication.setEnforceMinRequiredBalance(templateSavingApplication.get("enforceMinRequiredBalance").asText());
 
