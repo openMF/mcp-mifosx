@@ -133,6 +133,19 @@ func (r *Registry) RegisterNativeBulkTools() {
 	r.registerTools(defs)
 }
 
+// bulk_make_repayments_native reads these fields from each repayment.
+func bulkRepayment() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"loanId":          map[string]any{"type": "number"},
+			"amount":          map[string]any{"type": "number"},
+			"transactionDate": map[string]any{"type": "string", "description": "yyyy-MM-dd, today when left out"},
+		},
+		"required": []string{"loanId", "amount"},
+	}
+}
+
 func (r *Registry) GetNativeBulkToolDefs() []BaseToolDef {
 	return []BaseToolDef{
 		{
@@ -243,7 +256,7 @@ func (r *Registry) GetNativeBulkToolDefs() []BaseToolDef {
 				return mcp.NewToolResultText("[" + strings.Join(results, ",") + "]"), nil
 			},
 			Params: []ToolParam{
-				{Name: "queries", Description: "Array of search strings", Type: "array", Required: true},
+				{Name: "queries", Description: "Array of search strings", Type: "array", Required: true, Items: map[string]any{"type": "string"}},
 			},
 		},
 		{
@@ -363,7 +376,7 @@ func (r *Registry) GetNativeBulkToolDefs() []BaseToolDef {
 				return mcp.NewToolResultText("SUCCESS: Executed bulk_make_repayments_native. Results: [" + strings.Join(results, ",") + "]"), nil
 			},
 			Params: []ToolParam{
-				{Name: "repayments", Description: "Array of objects. MISSION CRITICAL: Each 'amount' field MUST be the exact numeric value from the human prompt. IGNORE backend due amounts.", Type: "array", Required: true},
+				{Name: "repayments", Description: "Array of objects. MISSION CRITICAL: Each 'amount' field MUST be the exact numeric value from the human prompt. IGNORE backend due amounts.", Type: "array", Required: true, Items: bulkRepayment()},
 			},
 		},
 	}
