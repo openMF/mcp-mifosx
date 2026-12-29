@@ -36,8 +36,26 @@ This is the **Server**, not a client or agent. It does one thing well: translate
 ```bash
 git clone https://github.com/openMF/mcp-mifosx.git
 cd mcp-mifosx/python
-pip install -r requirements.txt
 ```
+
+macOS/Linux:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+.venv/bin/python -m pip install -r requirements.txt
+```
+
+Windows PowerShell:
+
+```powershell
+python -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+On Windows, run later `python` commands as `.venv\Scripts\python.exe`, so activation isn't needed.
+
+In the examples below, `python` means the virtual environment's interpreter: `.venv/bin/python` on macOS/Linux or `.venv\Scripts\python.exe` on Windows.
 
 ### 2. Configure your Fineract connection
 
@@ -93,7 +111,7 @@ Add the following to your `claude_desktop_config.json`:
 {
   "mcpServers": {
     "mifos": {
-      "command": "python",
+      "command": "/absolute/path/to/mcp-mifosx/python/.venv/bin/python",
       "args": ["/path/to/mcp-mifosx/python/mcp_server.py"],
       "env": {
         "MIFOSX_BASE_URL": "https://your-fineract-instance/api/v1",
@@ -106,6 +124,8 @@ Add the following to your `claude_desktop_config.json`:
   }
 }
 ```
+
+On Windows, use `C:\\path\\to\\mcp-mifosx\\python\\.venv\\Scripts\\python.exe` as the command.
 
 With `MCP_AGENT_PROFILE` set to `all`, Claude will discover every tool and be able to perform banking operations via natural language. Leave it out to give Claude the read-only tools only.
 
@@ -295,7 +315,7 @@ Run this command from inside the `python/` directory:
 
 ```bash
 cd python
-DANGEROUSLY_OMIT_AUTH=true npx @modelcontextprotocol/inspector python mcp_server.py
+DANGEROUSLY_OMIT_AUTH=true npx @modelcontextprotocol/inspector .venv/bin/python mcp_server.py
 ```
 
 This will:
@@ -304,12 +324,14 @@ This will:
 - Open the Inspector UI at `http://localhost:6274`
 - Automatically spawn `mcp_server.py` as the stdio server
 
+On Windows, use `.venv\Scripts\python.exe` as the Inspector command.
+
 ### Step 2 — Connect in the Browser
 
 Once the browser opens:
 
 1. **Transport:** `STDIO` (already pre-selected)
-2. **Command:** `python` (already pre-filled)
+2. **Command:** `.venv/bin/python` (already pre-filled)
 3. **Arguments:** `mcp_server.py` (already pre-filled)
 4. Click **"Connect"**
 
