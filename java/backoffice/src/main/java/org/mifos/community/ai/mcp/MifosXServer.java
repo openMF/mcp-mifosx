@@ -596,7 +596,6 @@ public class MifosXServer {
         LoanProductApplicationTemplate lpat = mapper.treeToValue(loanApplicationTemplateJson, LoanProductApplicationTemplate.class);
         log.info("\n\n ******** TEMPLATE HAS BEEN DESERIALIZED ********\n\n" );
 
-        loanProductApplication.setAllowPartialPeriodInterestCalcualtion("false");
         loanProductApplication.setAmortizationType(lpat.getAmortizationType().getId());
         loanProductApplication.setCharges(charges);
         loanProductApplication.setClientId(clientId);
@@ -617,14 +616,21 @@ public class MifosXServer {
         loanProductApplication.setLoanIdToClose(null); // It should be included in the template
         loanProductApplication.setLoanOfficerId(null); // It should be included in the template
         loanProductApplication.setLoanPurposeId(null); // It should be included in the template
-        loanProductApplication.setLoanTermFrequency(lpat.getTermFrequency());
+        Integer repayments = Optional.ofNullable(numberOfRepayments).orElse(lpat.getNumberOfRepayments());
+        // Fineract keeps the repaymentEvery of the product when the product does not allow overriding it.
+        AllowAttributeOverrides overrides = lpat.getProduct().getAllowAttributeOverrides();
+        Integer repaymentInterval = overrides != null && "false".equals(overrides.getRepaymentEvery())
+                ? lpat.getRepaymentEvery()
+                : Optional.ofNullable(repaymentEvery).orElse(lpat.getRepaymentEvery());
+        // Fineract rejects a loan term that is not numberOfRepayments x repaymentEvery.
+        loanProductApplication.setLoanTermFrequency(repayments * repaymentInterval);
         loanProductApplication.setLoanTermFrequencyType(lpat.getTermPeriodFrequencyType().getId());
         loanProductApplication.setLoanType(loanType.toLowerCase());
         loanProductApplication.setLocale("en");
-        loanProductApplication.setNumberOfRepayments(Optional.ofNullable(numberOfRepayments).orElse(lpat.getNumberOfRepayments()));
+        loanProductApplication.setNumberOfRepayments(repayments);
         loanProductApplication.setPrincipal(Optional.ofNullable(principal).orElse(lpat.getPrincipal()));
         loanProductApplication.setProductId(productId);
-        loanProductApplication.setRepaymentEvery(Optional.ofNullable(repaymentEvery).orElse(lpat.getRepaymentEvery()));
+        loanProductApplication.setRepaymentEvery(repaymentInterval);
         loanProductApplication.setRepaymentFrequencyDayOfWeekType(null);
         loanProductApplication.setRepaymentFrequencyNthDayType(null);
         loanProductApplication.setRepaymentFrequencyType(lpat.getRepaymentFrequencyType().getId());
