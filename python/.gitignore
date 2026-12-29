@@ -29,3 +29,4 @@ assets/
 
 # Build artifacts
 mifos
+.venv/
