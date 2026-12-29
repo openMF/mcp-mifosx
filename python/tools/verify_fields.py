@@ -22,7 +22,7 @@ Verdict vocabulary (per field):
 import re
 import unicodedata
 from difflib import SequenceMatcher
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
 MATCH, REVIEW, MISMATCH, NO_SOURCE_DATA = "MATCH", "REVIEW", "MISMATCH", "NO_SOURCE_DATA"
 
@@ -31,21 +31,68 @@ MATCH, REVIEW, MISMATCH, NO_SOURCE_DATA = "MATCH", "REVIEW", "MISMATCH", "NO_SOU
 # differ ("Reyya" vs "Reyyappa" territory needs a human eye).
 _NAME_REVIEW_RATIO = 0.85  # names at/above this similarity are the same person w/ an OCR slip
 
-# International country-code prefixes (CC + national number) captured numbers
-# may carry, e.g. '+91 98765 43210' -> '919876543210'. Longest first so wider
-# prefixes win over narrower tails.
+# Assigned ITU-T E.164 country calling codes (prefix-free by design), including
+# 3-digit codes for Africa, Asia, Europe, and the Americas (e.g. Kenya +254,
+# Nigeria +234, Uganda +256, Ghana +233, Bangladesh +880, Nepal +977,
+# Hong Kong +852, Macau +853). Unassigned prefixes such as '99' are excluded so
+# bogus leading digits are never stripped.
 _INTL_PREFIXES = (
-    "1", "7", "20", "27", "30", "31", "36", "40", "41", "43", "44", "45", "46",
-    "47", "48", "49", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60",
-    "61", "62", "63", "64", "65", "66", "67", "68", "69", "70", "71", "72", "73",
-    "74", "75", "76", "77", "78", "79", "80", "82", "83", "84", "85", "86", "87",
-    "88", "89", "90", "91", "92", "93", "94", "95", "96", "97", "98",
+    # Zone 1 & 7 (1-digit)
+    "1", "7",
+    # Zone 2
+    "20", "27",
+    "211", "212", "213", "216", "218",
+    "220", "221", "222", "223", "224", "225", "226", "227", "228", "229",
+    "230", "231", "232", "233", "234", "235", "236", "237", "238", "239",
+    "240", "241", "242", "243", "244", "245", "246", "247", "248", "249",
+    "250", "251", "252", "253", "254", "255", "256", "257", "258",
+    "260", "261", "262", "263", "264", "265", "266", "267", "268", "269",
+    "290", "291", "297", "298", "299",
+    # Zone 3
+    "30", "31", "32", "33", "34", "36", "39",
+    "350", "351", "352", "353", "354", "355", "356", "357", "358", "359",
+    "370", "371", "372", "373", "374", "375", "376", "377", "378",
+    "380", "381", "382", "383", "385", "386", "387", "389",
+    # Zone 4
+    "40", "41", "43", "44", "45", "46", "47", "48", "49",
+    "420", "421", "423",
+    # Zone 5
+    "51", "52", "53", "54", "55", "56", "57", "58",
+    "500", "501", "502", "503", "504", "505", "506", "507", "508", "509",
+    "590", "591", "592", "593", "594", "595", "596", "597", "598", "599",
+    # Zone 6
+    "60", "61", "62", "63", "64", "65", "66",
+    "670", "672", "673", "674", "675", "676", "677", "678", "679",
+    "680", "681", "682", "683", "685", "686", "687", "688", "689",
+    "690", "691", "692",
+    # Zone 8
+    "81", "82", "84", "86",
+    "850", "852", "853", "855", "856", "880", "886",
+    # Zone 9
+    "90", "91", "92", "93", "94", "95", "98",
+    "960", "961", "962", "963", "964", "965", "966", "967", "968",
+    "970", "971", "972", "973", "974", "975", "976", "977",
+    "992", "993", "994", "995", "996", "998",
 )
-# Country codes whose national significant numbers are shorter than the
-# domestic ~10-digit budget, so an international capture can be exactly ten
-# digits long while still carrying a leading prefix (Singapore: +65 ->
-# 8-digit national numbers, e.g. '+65 8123 4567' -> national form '81234567').
-_INTL_SHORT_NATIONAL_PREFIXES = frozenset({"65", "852", "853"})
+# Longest first so 3-digit calling codes are checked before shorter prefixes.
+_INTL_PREFIXES_SORTED: tuple[str, ...] = tuple(sorted(_INTL_PREFIXES, key=len, reverse=True))
+_INTL_PREFIXES_SET: frozenset[str] = frozenset(_INTL_PREFIXES)
+_MIN_NATIONAL_DIGITS = 4
+_MAX_NATIONAL_DIGITS = 10
+_MAX_E164_DIGITS = 15
+# Optional trunk '(0)' written directly after an explicit '+' or '00' calling code,
+# e.g. '+44 (0)7123456789' -> '+447123456789' (while preserving '+39 0612345678').
+# Quantifiers are explicitly bounded to prevent backtracking on hostile inputs.
+_OPTIONAL_TRUNK_ZERO_RE: re.Pattern[str] = re.compile(
+    r"^([^\d]{0,16}(?:\+|00)\s{0,8})(\d{1,3})(\)?\s{0,8})\(0\)\s{0,8}"
+)
+_LEADING_PLUS_RE: re.Pattern[str] = re.compile(r"^[^0-9]{0,16}\+")
+# Calling codes whose national numbers keep a significant leading '0' (Italy +39, Cote d'Ivoire +225).
+_SIGNIFICANT_LEADING_ZERO_CC: frozenset[str] = frozenset({"39", "225"})
+# Explicit '+CC 0...' allowlist where a single domestic trunk '0' may be dropped
+# after the calling code during parsing. Keep narrow so significant-zero plans
+# (e.g. Italy +39, Cote d'Ivoire +225) stay exact.
+_EXPLICIT_TRUNK_ZERO_CC: frozenset[str] = frozenset({"44", "254"})
 
 
 def _fold(text: Any) -> str:
@@ -126,48 +173,184 @@ def compare_id(extracted: Any, bank_values: List[Any]) -> Tuple[str, Optional[st
     return MISMATCH, None
 
 
-def _normalize_mobile(digits: str) -> str:
-    """Complete-number normalisation: digits only, minus a leading country-code prefix.
+class _ParsedMobile(NamedTuple):
+    """Parsed phone number preserving explicit international vs. bare state."""
 
-    International captures carry a +CC prefix (e.g. '919876543210'); national
-    numbers top out near 10 digits, so a longer digit string gets its country
-    prefix stripped before the full-equality compare. No substring or suffix
-    logic ever runs here — a short extracted number can no longer match a longer
-    bank number as if it were the same subscriber.
+    cc: Optional[str]
+    digits: str
+    explicit: bool
 
-    Country-code prefixes of differing widths (2- and 3-digit codes such as
-    Singapore's +65) are resolved longest-first and only when the remaining
-    digits form a plausible national number, so an international capture like
-    '+65 8123 4567' normalises to its national form ('81234567') and matches the
-    bank record, while domestic numbers pass through unchanged.
+
+def _ascii_digits_text(text: str) -> str:
+    """Replace Unicode decimal digits with ASCII digits while preserving punctuation."""
+    return "".join(str(unicodedata.digit(ch)) if ch.isdecimal() else ch for ch in text)
+
+
+def _split_country_code(digits: str, *, allow_single_digit: bool = True) -> Tuple[Optional[str], str]:
+    """Split a leading ITU-T E.164 calling code from ``digits`` when valid.
+
+    Explicit international inputs allow 1-digit codes (``1``, ``7``) and any
+    national length permitted by E.164 (total length <= 15 digits, national >= 4).
+    Bare-number inference disables 1-digit codes so 11-digit national numbers
+    such as Chinese mobile ``19812345678`` are not misread as calling code ``1``.
     """
-    d = re.sub(r"\D", "", _fold(digits))
-    national = d
-    if len(national) > 10:
-        for cc in sorted(_INTL_PREFIXES, key=len, reverse=True):
-            if national.startswith(cc) and 4 <= len(national) - len(cc) <= 10:
-                national = national[len(cc):]
-                break
-    elif len(national) == 10 and national[:2] in _INTL_SHORT_NATIONAL_PREFIXES:
-        national = national[2:]
-    while len(national) > 10 and len(national) - 1 >= 6:
-        national = national[1:]
-    return national
+    if len(digits) > _MAX_E164_DIGITS:
+        return None, digits
+    for cc in _INTL_PREFIXES_SORTED:
+        if not allow_single_digit and len(cc) == 1:
+            continue
+        if digits.startswith(cc):
+            remainder = digits[len(cc):]
+            if len(remainder) >= _MIN_NATIONAL_DIGITS:
+                return cc, remainder
+    return None, digits
+
+
+def _parse_mobile_record(value: Any) -> _ParsedMobile:
+    """Parse a phone input into an immutable ``_ParsedMobile`` record.
+
+    Unicode decimal digits are folded to ASCII before optional ``(0)`` trunk
+    handling so inputs like ``+٤٤ (0)7123456789`` behave identically to
+    ``+44 (0)7123456789``. Explicit international inputs (leading ``+`` or
+    ``00``) enforce E.164 bounds and fail closed (``cc=None, explicit=True``)
+    when calling-code parsing fails, so rejected prefixes can never fall back
+    to matching as bare national numbers. For allowlisted calling codes
+    (``_EXPLICIT_TRUNK_ZERO_CC``), a single trunk ``0`` after the code is
+    stripped during parsing.
+
+    Bare inputs without ``+`` or ``00`` keep all digits verbatim so national
+    numbers such as Brazil ``32987654321`` are never ambiguously truncated.
+    """
+    if not isinstance(value, str):
+        return _ParsedMobile(None, "", False)
+    normalized: str = _ascii_digits_text(unicodedata.normalize("NFKD", value).strip())
+    after_trunk: str = _OPTIONAL_TRUNK_ZERO_RE.sub(
+        lambda m: (
+            f"{m.group(1)}{m.group(2)}"
+            if m.group(2) in _INTL_PREFIXES_SET and m.group(2) not in _SIGNIFICANT_LEADING_ZERO_CC
+            else m.group(0)
+        ),
+        normalized,
+    )
+    stripped_paren_trunk: bool = after_trunk != normalized
+    normalized = after_trunk
+    has_plus: bool = bool(_LEADING_PLUS_RE.match(normalized))
+    digits: str = "".join(ch for ch in normalized if "0" <= ch <= "9")
+    if not digits:
+        return _ParsedMobile(None, "", False)
+
+    intl_digits: Optional[str] = digits if has_plus else (digits[2:] if digits.startswith("00") and len(digits) > 2 else None)
+    if intl_digits is not None:
+        cc, remainder = _split_country_code(intl_digits, allow_single_digit=True)
+        if cc is None:
+            return _ParsedMobile(None, digits, True)
+        if (
+            not stripped_paren_trunk
+            and cc in _EXPLICIT_TRUNK_ZERO_CC
+            and len(remainder) > _MIN_NATIONAL_DIGITS
+            and remainder.startswith("0")
+            and not remainder.startswith("00")
+        ):
+            remainder = remainder[1:]
+        return _ParsedMobile(cc, remainder, True)
+    return _ParsedMobile(None, digits, False)
+
+
+def _normalize_mobile(digits: str) -> str:
+    """Normalise a phone number to ASCII digits, stripping a valid country code.
+
+    Matches ``compare_mobile``'s policy: explicit international inputs (``+`` /
+    ``00``) strip recognized ITU-T E.164 calling codes, while unmarked numbers
+    only strip a 2-/3-digit code when the remaining national number has at least
+    10 digits (and total length <= 15). Shorter national numbers such as Kenya
+    ``254712345678`` require an explicit prefix so ambiguous bare numbers like
+    Brazil ``32987654321`` are never truncated.
+    """
+    parsed = _parse_mobile_record(digits)
+    if parsed.explicit:
+        return parsed.digits
+    cc, national = _split_country_code(parsed.digits, allow_single_digit=False)
+    if cc is not None and len(national) >= _MAX_NATIONAL_DIGITS:
+        return national
+    return parsed.digits
+
+
+def _matches_trunk_zero(cc: Optional[str], national: str, local: str) -> bool:
+    """True when ``local`` equals ``national`` with one leading domestic trunk ``0``."""
+    return (
+        cc is not None
+        and cc not in _SIGNIFICANT_LEADING_ZERO_CC
+        and not national.startswith("0")
+        and local.startswith("0")
+        and local[1:] == national
+    )
+
+
+def _intl_matches_bare(intl: _ParsedMobile, bare: str) -> bool:
+    """Compare one valid explicit international number against a bare number.
+
+    Only permits the ``cc + national`` form when ``len(bare) > 10`` so a
+    domestic 10-digit number (e.g. ``6512345678``) never matches ``+65 1234 5678``.
+    """
+    if intl.cc is None:
+        return False
+    if bare == intl.digits or _matches_trunk_zero(intl.cc, intl.digits, bare):
+        return True
+    if len(bare) <= _MAX_NATIONAL_DIGITS:
+        return False
+    if bare == intl.cc + intl.digits:
+        return True
+    return (
+        intl.cc in _EXPLICIT_TRUNK_ZERO_CC
+        and len(bare) <= _MAX_E164_DIGITS
+        and bare.startswith(intl.cc)
+        and _matches_trunk_zero(intl.cc, intl.digits, bare[len(intl.cc):])
+    )
+
+
+def _bare_mobiles_match(a: str, b: str) -> bool:
+    """Compare two bare numbers without discarding ambiguous leading digits.
+
+    Matches only on exact equality or when the longer number (<= 15 digits)
+    prepends a 2-/3-digit E.164 calling code to a >= 10-digit shorter number.
+    """
+    if a == b:
+        return True
+    shorter, longer = (a, b) if len(a) <= len(b) else (b, a)
+    if len(shorter) < _MAX_NATIONAL_DIGITS or len(longer) > _MAX_E164_DIGITS or not longer.endswith(shorter):
+        return False
+    prefix: str = longer[:-len(shorter)]
+    return len(prefix) >= 2 and prefix in _INTL_PREFIXES_SET
+
+
+def _mobiles_match_parsed(ext: _ParsedMobile, bank: _ParsedMobile) -> bool:
+    """True when two parsed phone records identify the same subscriber."""
+    if (ext.explicit and ext.cc is None) or (bank.explicit and bank.cc is None):
+        return False
+    if ext.explicit and bank.explicit:
+        return ext.cc == bank.cc and ext.digits == bank.digits
+    if ext.explicit:
+        return _intl_matches_bare(ext, bank.digits)
+    if bank.explicit:
+        return _intl_matches_bare(bank, ext.digits)
+    return _bare_mobiles_match(ext.digits, bank.digits)
 
 
 def compare_mobile(extracted: Any, bank_values: List[Any]) -> Tuple[str, Optional[str]]:
     """Phone numbers compare digit-exact as complete numbers, tolerating a
-    leading country-code prefix: '+91 98765 43210' and '98765 43210' are the same
-    subscriber. Partial/suffix matches are never accepted."""
-    ext = _normalize_mobile(extracted)
-    if not ext:
+    recognized country-code prefix (and a domestic trunk ``0`` where permitted).
+    Partial/suffix matches, bare 10-digit ``cc + national`` collisions, invalid
+    explicit international prefixes, and conflicting explicit country codes are
+    rejected."""
+    ext = _parse_mobile_record(extracted)
+    if not ext.digits:
         return NO_SOURCE_DATA, None
-    for bank in bank_values or []:
-        bank_digits = _normalize_mobile(str(bank))
-        if not bank_digits:
+    for bank_val in bank_values or []:
+        bank = _parse_mobile_record(str(bank_val))
+        if not bank.digits:
             continue
-        if ext == bank_digits:
-            return MATCH, str(bank)
+        if _mobiles_match_parsed(ext, bank):
+            return MATCH, str(bank_val)
     return MISMATCH, None
 
 
@@ -216,7 +399,8 @@ def verify_fields(extracted: Dict[str, Any], profile: Dict[str, Any]) -> Dict[st
         ("national_id", compare_id),
         ("mobile_no", compare_mobile),
     ):
-        if not extracted.get(field):
+        value = extracted.get(field)
+        if value is None or not str(value).strip():
             continue
         bank_values = _client_source_values(profile, field)
         if not bank_values:
