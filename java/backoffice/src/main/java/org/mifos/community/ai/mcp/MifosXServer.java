@@ -18,10 +18,13 @@
  */
 package org.mifos.community.ai.mcp;
 
+import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.ObjectWriter;
+import com.fasterxml.jackson.databind.JsonSerializer;
+import com.fasterxml.jackson.databind.SerializerProvider;
 
 import org.eclipse.microprofile.rest.client.inject.RestClient;
 
@@ -324,6 +327,13 @@ public class MifosXServer {
             throws IOException, JsonProcessingException {
         SavingProductApplication savingProductApplication = new SavingProductApplication();
         ObjectMapper ow = new ObjectMapper();
+        // Fineract gets "" for each field that is not set. Writing it here keeps a "null" inside the external ID as it is.
+        ow.getSerializerProvider().setNullValueSerializer(new JsonSerializer<Object>() {
+            @Override
+            public void serialize(Object value, JsonGenerator gen, SerializerProvider provider) throws IOException {
+                gen.writeString("");
+            }
+        });
         LocalDate currentDate = LocalDate.now();
         DateTimeFormatter dtf = DateTimeFormatter.ofPattern("dd MMMM yyyy");
         String formattedDate = currentDate.format(dtf);
@@ -333,8 +343,8 @@ public class MifosXServer {
         savingProductApplication.setProductId(productId);
         savingProductApplication.setSubmittedOnDate(formattedDate);
         savingProductApplication.setFieldOfficerId(null);
-        savingProductApplication.setExternalId("");
-        savingProductApplication.setNominalAnnualInterestRate(templateSavingApplication.get("nominalAnnualInterestRate").asInt());
+        savingProductApplication.setExternalId(Optional.ofNullable(externalId).orElse(""));
+        savingProductApplication.setNominalAnnualInterestRate(templateSavingApplication.get("nominalAnnualInterestRate").asDouble());
         savingProductApplication.setInterestCompoundingPeriodType(templateSavingApplication.get("interestCompoundingPeriodType").get("id").asInt());
         savingProductApplication.setInterestPostingPeriodType(templateSavingApplication.get("interestPostingPeriodType").get("id").asInt());
         savingProductApplication.setInterestCalculationType(templateSavingApplication.get("interestCalculationType").get("id").asInt());
@@ -355,7 +365,6 @@ public class MifosXServer {
         savingProductApplication.setClientId(clientId);
 
         String jsonSavingProductApplication = ow.writeValueAsString(savingProductApplication);
-        jsonSavingProductApplication = jsonSavingProductApplication.replace(":null", ":\"\"");
 
         return mifosXClient.newSavingAccountApplication(jsonSavingProductApplication);
     }
