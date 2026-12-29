@@ -102,6 +102,8 @@ def get_loan_history(loan_id: int):
         "status":             status,
         "principal":          response.get("principal"),
         "currency":           (response.get("currency") or {}).get("code"),
+        "annualInterestRate": response.get("annualInterestRate"),
+        "interestRateFrequency": (response.get("interestRateFrequencyType") or {}).get("value"),
         "interestRate":       response.get("interestRatePerPeriod"),
         "termMonths":         response.get("termFrequency"),
         "product":            response.get("loanProductName"),
