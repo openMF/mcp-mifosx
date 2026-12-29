@@ -19,8 +19,6 @@ public class SavingProductApplication {
     Integer interestCalculationType;
     Integer interestCalculationDaysInYearType;
     String withdrawalFeeForTransfers;
-    Integer lockinPeriodFrequency;
-    Integer lockinPeriodFrequencyType;
     String allowOverdraft;
     String enforceMinRequiredBalance;
     List<Charge> charges;
