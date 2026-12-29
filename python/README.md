@@ -36,9 +36,21 @@ This is the **Server**, not a client or agent. It does one thing well: translate
 ```bash
 git clone https://github.com/openMF/mcp-mifosx.git
 cd mcp-mifosx/python
+```
+
+macOS/Linux:
+
+```bash
 python -m venv .venv
-source .venv/bin/activate        # macOS/Linux
-# .venv\Scripts\Activate.ps1     # Windows PowerShell
+source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+Windows PowerShell:
+
+```powershell
+python -m venv .venv
+.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 ```
 
@@ -96,7 +108,7 @@ Add the following to your `claude_desktop_config.json`:
 {
   "mcpServers": {
     "mifos": {
-      "command": "python",
+      "command": "/absolute/path/to/mcp-mifosx/python/.venv/bin/python",
       "args": ["/path/to/mcp-mifosx/python/mcp_server.py"],
       "env": {
         "MIFOSX_BASE_URL": "https://your-fineract-instance/api/v1",
@@ -109,6 +121,8 @@ Add the following to your `claude_desktop_config.json`:
   }
 }
 ```
+
+On Windows, use `C:\\path\\to\\mcp-mifosx\\python\\.venv\\Scripts\\python.exe` as the command.
 
 With `MCP_AGENT_PROFILE` set to `all`, Claude will discover every tool and be able to perform banking operations via natural language. Leave it out to give Claude the read-only tools only.
 
