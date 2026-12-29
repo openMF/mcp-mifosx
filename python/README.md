@@ -43,7 +43,7 @@ macOS/Linux:
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt
+.venv/bin/python -m pip install -r requirements.txt
 ```
 
 Windows PowerShell:
@@ -54,6 +54,8 @@ python -m venv .venv
 ```
 
 On Windows, run later `python` commands as `.venv\Scripts\python.exe`, so activation isn't needed.
+
+In the examples below, `python` means the virtual environment's interpreter: `.venv/bin/python` on macOS/Linux or `.venv\Scripts\python.exe` on Windows.
 
 ### 2. Configure your Fineract connection
 
@@ -313,7 +315,7 @@ Run this command from inside the `python/` directory:
 
 ```bash
 cd python
-DANGEROUSLY_OMIT_AUTH=true npx @modelcontextprotocol/inspector python mcp_server.py
+DANGEROUSLY_OMIT_AUTH=true npx @modelcontextprotocol/inspector .venv/bin/python mcp_server.py
 ```
 
 This will:
@@ -322,12 +324,14 @@ This will:
 - Open the Inspector UI at `http://localhost:6274`
 - Automatically spawn `mcp_server.py` as the stdio server
 
+On Windows, use `.venv\Scripts\python.exe` as the Inspector command.
+
 ### Step 2 — Connect in the Browser
 
 Once the browser opens:
 
 1. **Transport:** `STDIO` (already pre-selected)
-2. **Command:** `python` (already pre-filled)
+2. **Command:** `.venv/bin/python` (already pre-filled)
 3. **Arguments:** `mcp_server.py` (already pre-filled)
 4. Click **"Connect"**
 
