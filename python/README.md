@@ -50,9 +50,10 @@ Windows PowerShell:
 
 ```powershell
 python -m venv .venv
-.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
+.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
+
+On Windows, run later `python` commands as `.venv\Scripts\python.exe`, so activation isn't needed.
 
 ### 2. Configure your Fineract connection
 
