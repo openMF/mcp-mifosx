@@ -135,6 +135,39 @@ def get_loan_template(
         return safe_result(None, error=str(exc))
 
 
+def _product_terms(client: FineractClient, template_query: str, product_id: int) -> dict[str, Any]:
+    """Interest terms of a loan product, read from Fineract's loan template for it.
+
+    Fineract prices a new loan by the terms in the request. A hardcoded rate or
+    interest method (these tools used to send 1.5% declining balance) opens the
+    loan on terms its product never offered, and Fineract accepts them when the
+    product sets no limits. Returns the terms, or a failure envelope.
+    """
+    try:
+        template = client.get(f"loans/template?{template_query}")
+    except FineractError as exc:
+        return safe_result(None, error=f"Could not load the terms of loan product {product_id}: {exc}")
+    # FineractClient hands back the raw text when a response is not JSON.
+    if not isinstance(template, dict):
+        return safe_result(None, error=f"Could not load the terms of loan product {product_id}: Fineract did not return a loan template.")
+
+    def option_id(name: str) -> Any:
+        value = template.get(name)
+        return value.get("id") if isinstance(value, dict) else None
+
+    terms = {
+        "interestRatePerPeriod": template.get("interestRatePerPeriod"),
+        "interestType": option_id("interestType"),
+        "amortizationType": option_id("amortizationType"),
+        "interestCalculationPeriodType": option_id("interestCalculationPeriodType"),
+        "transactionProcessingStrategyCode": template.get("transactionProcessingStrategyCode"),
+    }
+    missing = [name for name, value in terms.items() if value is None]
+    if missing:
+        return safe_result(None, error=f"Loan product {product_id} has no default for: {', '.join(missing)}.")
+    return terms
+
+
 # ── Create ─────────────────────────────────────────────────────────────
 
 def create_loan(
@@ -159,6 +192,9 @@ def create_loan(
         Loan product ID. Default ``1``.
     """
     today = fineract_today()
+    terms = _product_terms(client, f"templateType=individual&clientId={client_id}&productId={product_id}", product_id)
+    if "error" in terms:
+        return terms
     payload = {
         "clientId": client_id,
         "productId": product_id,
@@ -168,11 +204,7 @@ def create_loan(
         "numberOfRepayments": months,
         "repaymentEvery": 1,
         "repaymentFrequencyType": 2,  # months
-        "interestRatePerPeriod": 1.5,
-        "amortizationType": 1,
-        "interestType": 0,
-        "interestCalculationPeriodType": 1,
-        "transactionProcessingStrategyCode": "mifos-standard-strategy",
+        **terms,
         "expectedDisbursementDate": today,
         "submittedOnDate": today,
         "dateFormat": "dd MMMM yyyy",
@@ -208,6 +240,9 @@ def create_group_loan(
         Loan product ID.
     """
     today = fineract_today()
+    terms = _product_terms(client, f"templateType=group&groupId={group_id}&productId={product_id}", product_id)
+    if "error" in terms:
+        return terms
     payload = {
         "groupId": group_id,
         "productId": product_id,
@@ -217,11 +252,7 @@ def create_group_loan(
         "numberOfRepayments": months,
         "repaymentEvery": 1,
         "repaymentFrequencyType": 2,
-        "interestRatePerPeriod": 1.5,
-        "amortizationType": 1,
-        "interestType": 0,
-        "interestCalculationPeriodType": 1,
-        "transactionProcessingStrategyCode": "mifos-standard-strategy",
+        **terms,
         "expectedDisbursementDate": today,
         "submittedOnDate": today,
         "dateFormat": "dd MMMM yyyy",
