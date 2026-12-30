@@ -6,6 +6,7 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -118,7 +119,8 @@ func (r *Registry) registerTools(defs []BaseToolDef) {
 				if p.Name == "transactionAmount" || p.Name == "amount" {
 					hardened, err := FormatAmount(val)
 					if err == nil {
-						val = hardened
+						// Fineract reads an amount in a string with the request locale, so "12.34" is 1234 for "de". Send a JSON number.
+						val = json.Number(hardened)
 					}
 				}
 
