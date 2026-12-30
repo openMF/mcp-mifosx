@@ -3,6 +3,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
+from typing import Any, Dict
 from unittest.mock import patch
 
 import pytest
@@ -17,6 +18,7 @@ def pending_loan():
     # fields must not be reset when the caller changes only the principal.
     return {
         "loanProductId": 17,
+        "clientId": 3,
         "status": {"value": "Submitted and pending approval"},
         "loanType": {"id": 1, "code": "accountType.individual", "value": "Individual"},
         "principal": 1000,
@@ -35,18 +37,76 @@ def pending_loan():
 
 @pytest.mark.parametrize("changes, expected", [
     ({"principal": 2500}, {"locale": "en", "principal": "2500"}),
-    ({"product_id": 22}, {"locale": "en", "productId": 22}),
+    ({"product_id": 17}, {"locale": "en", "productId": 17}),
     ({"months": 8}, {"locale": "en", "loanTermFrequency": 8, "loanTermFrequencyType": 2,
                      "numberOfRepayments": 8, "repaymentEvery": 1, "repaymentFrequencyType": 2}),
-    ({"principal": 2500, "product_id": 22}, {"locale": "en", "principal": "2500", "productId": 22}),
+    ({"principal": 2500, "product_id": 17}, {"locale": "en", "principal": "2500", "productId": 17}),
 ])
 def test_updates_only_requested_terms(pending_loan, changes, expected):
-    with patch.object(fineract_client, "execute_get", return_value=pending_loan), patch.object(
+    with patch.object(fineract_client, "execute_get", return_value=pending_loan) as get, patch.object(
         fineract_client, "execute_put", return_value={"resourceId": 5}
     ) as put:
         assert update_loan.func(5, **changes) == {"resourceId": 5}
+    # Only the loan is read: the product stays, so its terms are not loaded.
+    get.assert_called_once_with("loans/5")
     # loanType is the one field Fineract requires on every modify.
     put.assert_called_once_with("loans/5", {**expected, "loanType": "individual"})
+
+
+# Product 22 is 36% a year, declining balance. The loan is on product 17 at 1.5% flat a period.
+NEW_PRODUCT_TEMPLATE: Dict[str, Any] = {
+    "interestRatePerPeriod": 36,
+    "interestRateFrequencyType": {"id": 3, "value": "Per year"},
+    "interestType": {"id": 0, "value": "Declining Balance"},
+    "amortizationType": {"id": 1, "value": "Equal installments"},
+    "interestCalculationPeriodType": {"id": 1, "value": "Same as repayment period"},
+    "transactionProcessingStrategyCode": "mifos-standard-strategy",
+}
+NEW_PRODUCT_TERMS: Dict[str, Any] = {
+    "interestRatePerPeriod": 36,
+    "interestRateFrequencyType": 3,
+    "interestType": 0,
+    "amortizationType": 1,
+    "interestCalculationPeriodType": 1,
+    "transactionProcessingStrategyCode": "mifos-standard-strategy",
+}
+
+
+@pytest.mark.parametrize("kind, template_query", [
+    ("individual", "templateType=individual&clientId=3&productId=22"),
+    ("group", "templateType=group&groupId=8&productId=22"),
+    ("jlg", "templateType=jlg&clientId=3&groupId=8&productId=22"),
+])
+def test_a_new_product_brings_its_interest_terms(pending_loan: Dict[str, Any], kind: str, template_query: str) -> None:
+    pending_loan["loanType"] = {"code": f"accountType.{kind}"}
+    if kind != "individual":
+        pending_loan["group"] = {"id": 8}
+    if kind == "group":
+        # Fineract leaves clientId out of a group loan.
+        del pending_loan["clientId"]
+    gets = {"loans/5": pending_loan, f"loans/template?{template_query}": NEW_PRODUCT_TEMPLATE}
+    with patch.object(fineract_client, "execute_get", side_effect=gets.__getitem__), patch.object(
+        fineract_client, "execute_put", return_value={"resourceId": 5}
+    ) as put:
+        assert update_loan.func(5, principal=2500, product_id=22) == {"resourceId": 5}
+    payload = put.call_args.args[1]
+    assert payload["productId"] == 22
+    assert {name: payload.get(name) for name in NEW_PRODUCT_TERMS} == NEW_PRODUCT_TERMS
+    assert payload["principal"] == "2500"
+    assert payload["loanType"] == kind
+
+
+def test_no_update_when_the_new_product_terms_cannot_be_read(pending_loan: Dict[str, Any]) -> None:
+    gets = {
+        "loans/5": pending_loan,
+        "loans/template?templateType=individual&clientId=3&productId=22": {"error": "Error 404: not found"},
+    }
+    with patch.object(fineract_client, "execute_get", side_effect=gets.__getitem__), patch.object(
+        fineract_client, "execute_put"
+    ) as put:
+        result = update_loan.func(5, product_id=22)
+    assert "Could not load the terms of loan product 22" in result["error"]
+    put.assert_not_called()
 
 
 @pytest.mark.parametrize("code, expected", [
