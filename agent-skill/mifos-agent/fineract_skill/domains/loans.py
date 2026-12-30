@@ -127,7 +127,8 @@ def get_loan_template(
     creating a loan.
     """
     try:
-        endpoint = f"loans/template?clientId={client_id}"
+        # Fineract answers 403 "Loan template type must be provided" without templateType.
+        endpoint = f"loans/template?templateType=individual&clientId={client_id}"
         if product_id:
             endpoint += f"&productId={product_id}"
         return safe_result(client.get(endpoint))
