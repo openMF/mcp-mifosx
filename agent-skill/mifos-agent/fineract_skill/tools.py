@@ -326,7 +326,7 @@ TOOL_REGISTRY: list[ToolSpec] = [
     ),
     ToolSpec(
         name="create_loan",
-        description="Create a new individual loan application.",
+        description="Create a new individual loan application. The interest rate and method come from the loan product.",
         domain="loans",
         handler=loans.create_loan,
         parameters=[
@@ -338,7 +338,10 @@ TOOL_REGISTRY: list[ToolSpec] = [
     ),
     ToolSpec(
         name="create_group_loan",
-        description="Create a group loan application for an existing lending group.",
+        description=(
+            "Create a group loan application for an existing lending group. "
+            "The interest rate and method come from the loan product."
+        ),
         domain="loans",
         handler=loans.create_group_loan,
         parameters=[
