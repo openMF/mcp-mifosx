@@ -17,6 +17,7 @@ def flat_product_template() -> dict:
     # these may be replaced by the old hardcoded 5% declining balance terms.
     return {
         "interestRatePerPeriod": 1.5,
+        "interestRateFrequencyType": {"id": 2, "value": "Per month"},
         "interestType": {"id": 1, "value": "Flat"},
         "amortizationType": {"id": 0, "value": "Equal principal payments"},
         "interestCalculationPeriodType": {"id": 0, "value": "Daily"},
@@ -33,6 +34,7 @@ def test_individual_loan_uses_the_product_terms(flat_product_template: dict) -> 
     endpoint, payload = post.call_args.args
     assert endpoint == "loans"
     assert payload["interestRatePerPeriod"] == 1.5
+    assert payload["interestRateFrequencyType"] == 2
     assert payload["interestType"] == 1
     assert payload["amortizationType"] == 0
     assert payload["interestCalculationPeriodType"] == 0

@@ -156,6 +156,7 @@ def _product_terms(template_query: str, product_id: int) -> dict:
 
     terms = {
         "interestRatePerPeriod": template.get("interestRatePerPeriod"),
+        "interestRateFrequencyType": option_id("interestRateFrequencyType"),
         "interestType": option_id("interestType"),
         "amortizationType": option_id("amortizationType"),
         "interestCalculationPeriodType": option_id("interestCalculationPeriodType"),
@@ -439,6 +440,16 @@ def reschedule_loan(loan_id: int, reschedule_from_date: str, adjusted_due_date: 
 
     return fineract_client.execute_post("rescheduleloans", payload)
 
+def _template_query(loan: dict, product_id: int) -> str:
+    """The loans/template query for a product on this loan's client, group, or both (JLG)."""
+    client_id = loan.get("clientId")
+    group_id = (loan.get("group") or {}).get("id")
+    if client_id is None:
+        return f"templateType=group&groupId={group_id}&productId={product_id}"
+    if group_id is not None:
+        return f"templateType=jlg&clientId={client_id}&groupId={group_id}&productId={product_id}"
+    return f"templateType=individual&clientId={client_id}&productId={product_id}"
+
 @tool
 def update_loan(
     loan_id: int,
@@ -476,6 +487,14 @@ def update_loan(
     payload = {"locale": "en"}
     if product_id is not None:
         payload["productId"] = product_id
+        if product_id != current.get("loanProductId"):
+            # On a product change Fineract keeps the loan's old interest terms unless
+            # the request sends new ones, so take them from the new product, as
+            # create_loan does.
+            terms = _product_terms(_template_query(current, product_id), product_id)
+            if "error" in terms:
+                return terms
+            payload.update(terms)
     if principal is not None:
         payload["principal"] = str(principal)
     if months is not None:
