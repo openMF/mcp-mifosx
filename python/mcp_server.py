@@ -647,9 +647,10 @@ def get_loan_hist(loanId: int) -> dict:
 @safe_tool("create_new_loan")
 def create_new_loan(clientId: int, principal: float, months: int, productId: int = None) -> dict:
     """Create a new loan application, repaid monthly over the given number of months.
-    The interest rate and method come from the loan product (productId). If productId is
-    missing, nothing is created and the error lists the loan products (id = name) so you can
-    ask the user which applies."""
+    The interest rate, the interest method and the charges come from the loan product
+    (productId). A charge the new loan cannot take as it is, like one on a specified due
+    date, is left out. If productId is missing, nothing is created and the error lists the
+    loan products (id = name) so you can ask the user which applies."""
     return create_loan.func(clientId, principal, months, productId)
 
 @mcp.tool()
@@ -781,9 +782,10 @@ def get_overdue_loans_for_client(clientId: int) -> dict:
 @safe_tool("create_group_loan_app")
 def create_group_loan_app(groupId: int, principal: float, months: int, productId: int = None) -> dict:
     """Create a group loan application for an existing lending group, repaid monthly over the
-    given number of months. The interest rate and method come from the loan product (productId).
-    If productId is missing, nothing is created and the error lists the loan products
-    (id = name) so you can ask the user which applies."""
+    given number of months. The interest rate, the interest method and the charges come from
+    the loan product (productId). A charge the new loan cannot take as it is, like one on a
+    specified due date, is left out. If productId is missing, nothing is created and the
+    error lists the loan products (id = name) so you can ask the user which applies."""
     return create_group_loan.func(groupId, principal, months, productId)
 
 @mcp.tool()

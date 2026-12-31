@@ -73,3 +73,59 @@ def test_no_loan_is_created_when_the_product_has_no_rate(flat_product_template: 
         result = create_loan.func(3, 10000, 12, product_id=4)
     post.assert_not_called()
     assert "interestRatePerPeriod" in result["error"]
+
+
+
+def _charge(charge_id: int, time_type: str, calculation: str = "flat", payment_mode: str = "regular") -> dict:
+    """A product charge as the Fineract loan template gives it."""
+    return {
+        "chargeId": charge_id,
+        "amount": 2.0 if calculation != "flat" else 15.0,
+        "chargeTimeType": {"code": f"chargeTimeType.{time_type}"},
+        "chargeCalculationType": {"code": f"chargeCalculationType.{calculation}"},
+        "chargePaymentMode": {"code": f"chargepaymentmode.{payment_mode}"},
+    }
+
+
+def test_new_loan_gets_the_product_charges_it_can_take(flat_product_template: dict) -> None:
+    flat_product_template["charges"] = [
+        _charge(4, "disbursement"),
+        _charge(6, "instalmentFee", "percent.of.amount"),
+        # Fineract refuses the loan when this one has no date.
+        _charge(3, "specifiedDueDate"),
+        # Without a linked savings account the loan could not be disbursed.
+        _charge(11, "disbursement", payment_mode="accounttransfer"),
+    ]
+    with patch.object(fineract_client, "execute_get", return_value=flat_product_template), patch.object(
+        fineract_client, "execute_post", return_value={"loanId": 9}
+    ) as post:
+        create_loan.func(3, 1000, 6, product_id=8)
+        create_group_loan.func(5, 1000, 6, product_id=8)
+    expected = [{"chargeId": 4, "amount": 15.0}, {"chargeId": 6, "amount": 2.0}]
+    assert [call.args[1]["charges"] for call in post.call_args_list] == [expected, expected]
+
+
+@pytest.mark.parametrize("calculation, schedule, recalculation, kept", [
+    ("flat", "CUMULATIVE", True, True),
+    ("percent.of.amount", "CUMULATIVE", True, False),
+    ("percent.of.amount.and.interest", "CUMULATIVE", True, False),
+    ("percent.of.interest", "CUMULATIVE", True, True),
+    ("percent.of.interest", "PROGRESSIVE", True, False),
+    # Without interest recalculation Fineract takes them all.
+    ("percent.of.amount", "CUMULATIVE", False, True),
+    ("percent.of.interest", "PROGRESSIVE", False, True),
+])
+def test_interest_recalculation_leaves_out_the_installment_fees_fineract_refuses(
+    flat_product_template: dict, calculation: str, schedule: str, recalculation: bool, kept: bool
+) -> None:
+    flat_product_template.update({
+        "isInterestRecalculationEnabled": recalculation,
+        "loanScheduleType": {"code": schedule},
+        "charges": [_charge(6, "instalmentFee", calculation), _charge(4, "disbursement", "percent.of.amount")],
+    })
+    with patch.object(fineract_client, "execute_get", return_value=flat_product_template), patch.object(
+        fineract_client, "execute_post", return_value={"loanId": 9}
+    ) as post:
+        create_loan.func(3, 1000, 6, product_id=8)
+    sent = [charge["chargeId"] for charge in post.call_args.args[1]["charges"]]
+    assert sent == ([6, 4] if kept else [4])
