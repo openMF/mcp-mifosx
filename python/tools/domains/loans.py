@@ -139,7 +139,7 @@ def get_overdue_loans(client_id: int):
 # --- LOAN LIFECYCLE OPERATIONS (WRITE) ---
 
 def _product_terms(template_query: str, product_id: int) -> dict:
-    """Interest and schedule terms of a loan product, read from the Fineract loan template.
+    """Interest and schedule terms of a loan product, and its charges, read from the Fineract loan template.
 
     A new loan must be priced by its product. Hardcoding a rate or interest method
     (as these tools used to, with 5% declining balance) creates loans on terms the
@@ -164,7 +164,35 @@ def _product_terms(template_query: str, product_id: int) -> dict:
     missing = [name for name, value in terms.items() if value is None]
     if missing:
         return {"error": f"Loan product {product_id} has no default for: {', '.join(missing)}."}
+    # The loan also gets the product's charges, as in the web app.
+    terms["charges"] = [
+        {"chargeId": charge["chargeId"], "amount": charge["amount"]}
+        for charge in template.get("charges") or []
+        if _fits_a_new_loan(charge, template)
+    ]
     return terms
+
+
+def _fits_a_new_loan(charge: dict, template: dict) -> bool:
+    """Whether a product charge can go into a new loan as the template gives it.
+
+    A charge on a specified due date needs a date, and Fineract refuses the loan without one.
+    A charge paid by account transfer needs a linked savings account. Without one, a fee at
+    disbursement stops the disbursal, and an installment fee fails in the daily transfer job.
+    With interest recalculation, Fineract refuses some percentage installment fees
+    (validateInterestBearingLoanProductRestriction in LoanChargeApiJsonValidator).
+    """
+    time_type = charge["chargeTimeType"]["code"]
+    if time_type == "chargeTimeType.specifiedDueDate":
+        return False
+    if charge["chargePaymentMode"]["code"] == "chargepaymentmode.accounttransfer":
+        return False
+    if template.get("isInterestRecalculationEnabled") and time_type == "chargeTimeType.instalmentFee":
+        refused = {"chargeCalculationType.percent.of.amount", "chargeCalculationType.percent.of.amount.and.interest"}
+        if template.get("loanScheduleType", {}).get("code") == "PROGRESSIVE":
+            refused.add("chargeCalculationType.percent.of.interest")
+        return charge["chargeCalculationType"]["code"] not in refused
+    return True
 
 
 @tool
