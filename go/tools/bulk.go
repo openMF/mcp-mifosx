@@ -45,6 +45,7 @@ func (r *Registry) RegisterBulkTools() {
 
 		def := d
 		hasPathID := strings.Contains(def.EndpointURL, "%v")
+		idField := pathIDField(def.EndpointURL)
 		r.Server.AddTool(tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 
 			args, ok := req.Params.Arguments.(map[string]interface{})
@@ -76,16 +77,9 @@ func (r *Registry) RegisterBulkTools() {
 					bodyParams := make(map[string]interface{})
 
 					if hasPathID {
-						idVal := p["clientId"]
-						if idVal == nil {
-							idVal = p["loanId"]
-						}
-						if idVal == nil {
-							idVal = p["savingsId"]
-						}
-						if idVal == nil {
-							idVal = p["groupId"]
-						}
+						// A request can also carry the owner, like the clientId of a
+						// savings account, so take the ID of the resource in the path.
+						idVal := p[idField]
 
 						if idVal != nil {
 							endpoint = strings.Replace(endpoint, "%v", fmt.Sprintf("%v", idVal), 1)
@@ -126,6 +120,19 @@ func (r *Registry) RegisterBulkTools() {
 			return mcp.NewToolResultText("SUCCESS: Executed " + def.Name + ". Result: " + finalOutput), nil
 		})
 	}
+}
+
+// pathIDField returns the request field that holds the ID for the path of endpoint.
+func pathIDField(endpoint string) string {
+	switch {
+	case strings.HasPrefix(endpoint, "loans/"):
+		return "loanId"
+	case strings.HasPrefix(endpoint, "savingsaccounts/"):
+		return "savingsId"
+	case strings.HasPrefix(endpoint, "clients/"):
+		return "clientId"
+	}
+	return ""
 }
 
 func (r *Registry) RegisterNativeBulkTools() {
