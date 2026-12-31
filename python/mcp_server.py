@@ -596,7 +596,8 @@ def get_loan(loanId: int) -> dict:
 @mcp.tool()
 @safe_tool("get_repayment_sched")
 def get_repayment_sched(loanId: int) -> dict:
-    """Get the repayment schedule for a loan."""
+    """Get the repayment schedule for a loan. A row with period null is a disbursement,
+    listed when it has a fee, like a fee at disbursement. isComplete says if it is paid."""
     data = get_repayment_schedule.func(loanId)
     if not isinstance(data, dict) or "error" in data:
         return data
@@ -613,9 +614,12 @@ def get_repayment_sched(loanId: int) -> dict:
                 "feesDue":          p.get("feeChargesDue", 0),
                 "totalDue":         p.get("totalDueForPeriod", 0),
                 "totalPaid":        p.get("totalPaidForPeriod", 0),
-                "isComplete":       p.get("complete", False),
+                # Fineract leaves "complete" out of a disbursement row; it is done when nothing is outstanding.
+                "isComplete":       p.get("complete", not p.get("totalOutstandingForPeriod")),
             }
-            for p in periods if p.get("period")  # skip the header period (period=None)
+            # A row without a number is a disbursement. Keep it when it has a fee, like a fee
+            # at disbursement.
+            for p in periods if p.get("period") or (p.get("totalDueForPeriod") or 0) > 0
         ],
     }
 
