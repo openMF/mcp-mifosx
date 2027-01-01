@@ -14,6 +14,10 @@ tested with a stubbed Fineract adapter — no network.
 
 import builtins
 import io
+import os
+from pathlib import Path
+from types import TracebackType
+from typing import Any, BinaryIO, cast
 
 import pytest
 from PIL import Image, ImageDraw
@@ -181,28 +185,37 @@ def test_validate_capture_root_must_be_configured(tmp_path, monkeypatch):
     assert r == {"error": "capture directory not allowed"}
 
 
-def test_validate_oversized_capture_uses_bounded_read(tmp_path, monkeypatch):
+def test_validate_oversized_capture_uses_bounded_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """An oversized capture stops at _MAX_CAPTURE_BYTES + 1 and reports an exceeded limit."""
     limit = 1024
-    read_sizes = []
+    read_sizes: list[int] = []
     real_open = builtins.open
 
     class RecordingFile:
-        def __init__(self, fh):
-            self._fh = fh
+        def __init__(self, fh: BinaryIO) -> None:
+            self._fh: BinaryIO = fh
 
-        def read(self, size=-1):
+        def read(self, size: int = -1) -> bytes:
             read_sizes.append(size)
             return self._fh.read(size)
 
-        def __enter__(self):
+        def __enter__(self) -> "RecordingFile":
             return self
 
-        def __exit__(self, *args):
-            return self._fh.__exit__(*args)
+        def __exit__(
+            self,
+            exc_type: type[BaseException] | None,
+            exc_val: BaseException | None,
+            exc_tb: TracebackType | None,
+        ) -> bool | None:
+            return self._fh.__exit__(exc_type, exc_val, exc_tb)
 
-    def fake_open(path, *args, **kwargs):
-        return RecordingFile(real_open(path, *args, **kwargs))
+    def fake_open(
+        path: str | bytes | os.PathLike[str] | os.PathLike[bytes] | int,
+        *args: Any,
+        **kwargs: Any,
+    ) -> RecordingFile:
+        return RecordingFile(cast(BinaryIO, real_open(path, *args, **kwargs)))
 
     monkeypatch.setenv("MIFOSX_CAPTURE_DIR", str(tmp_path))
     monkeypatch.setattr(doc_domain, "_MAX_CAPTURE_BYTES", limit)
@@ -217,7 +230,7 @@ def test_validate_oversized_capture_uses_bounded_read(tmp_path, monkeypatch):
     assert f"{limit + 50} bytes" not in r["error"]
 
 
-def test_validate_capture_at_limit_passes_size_guard(tmp_path, monkeypatch):
+def test_validate_capture_at_limit_passes_size_guard(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A capture whose byte size equals _MAX_CAPTURE_BYTES is not rejected by the size guard."""
     payload = _png_bytes(_crisp_text_page())
     monkeypatch.setenv("MIFOSX_CAPTURE_DIR", str(tmp_path))
@@ -230,12 +243,12 @@ def test_validate_capture_at_limit_passes_size_guard(tmp_path, monkeypatch):
     assert r["verdict"] == "PASS"
 
 
-def test_upload_rejects_oversized_capture_without_posting(tmp_path, monkeypatch):
+def test_upload_rejects_oversized_capture_without_posting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """An oversized capture returns the size error without calling execute_multipart."""
     limit = 1024
-    calls = []
+    calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
 
-    def fake_multipart(*args, **kwargs):
+    def fake_multipart(*args: Any, **kwargs: Any) -> dict[str, int]:
         calls.append((args, kwargs))
         return {"resourceId": 99}
 
