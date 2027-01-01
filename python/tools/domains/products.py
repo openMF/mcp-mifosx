@@ -15,16 +15,20 @@ def list_loan_products():
     Use this before create_loan to find a valid productId."""
     print("[Tool] Fetching all loan products...")
     response = fineract_client.execute_get("loanproducts")
-    if "error" in response:
+    if isinstance(response, dict) and "error" in response:
         return response
-    products = response if isinstance(response, list) else response.get("pageItems", [])
+    if not isinstance(response, (list, dict)):
+        return {"error": "Unexpected response from Fineract when listing loan products."}
+    products = response if isinstance(response, list) else (response.get("pageItems") or [])
+    if not isinstance(products, list):
+        return {"error": "Unexpected response from Fineract when listing loan products."}
     return {
         "loanProducts": [
             {
                 "productId":          p.get("id"),
                 "name":               p.get("name"),
                 "shortName":          p.get("shortName"),
-                "currency":           p.get("currency", {}).get("code"),
+                "currency":           (p.get("currency") or {}).get("code"),
                 "minPrincipal":       p.get("minPrincipal"),
                 "maxPrincipal":       p.get("maxPrincipal"),
                 "defaultPrincipal":   p.get("principal"),
@@ -32,7 +36,7 @@ def list_loan_products():
                 "minInterestRate_pct": p.get("minInterestRatePerPeriod"),
                 "maxInterestRate_pct": p.get("maxInterestRatePerPeriod"),
                 "repaymentEvery":     p.get("repaymentEvery"),
-                "repaymentFrequency": p.get("repaymentFrequencyType", {}).get("value"),
+                "repaymentFrequency": (p.get("repaymentFrequencyType") or {}).get("value"),
                 "numberOfRepayments": p.get("numberOfRepayments"),
             }
             for p in products
@@ -45,28 +49,30 @@ def get_loan_product(product_id: int):
     """Answers: 'Show me the full details for loan product #3' or 'What are the interest and fee rules for this product?'"""
     print(f"[Tool] Fetching loan product #{product_id}...")
     data = fineract_client.execute_get(f"loanproducts/{product_id}")
-    if "error" in data or not isinstance(data, dict):
+    if not isinstance(data, dict):
+        return {"error": f"Unexpected response from Fineract for loan product #{product_id}."}
+    if "error" in data:
         return data
     return {
         "productId":            data.get("id"),
         "name":                 data.get("name"),
         "shortName":            data.get("shortName"),
         "description":          data.get("description"),
-        "currency":             data.get("currency", {}).get("code"),
+        "currency":             (data.get("currency") or {}).get("code"),
         "principal":            data.get("principal"),
         "minPrincipal":         data.get("minPrincipal"),
         "maxPrincipal":         data.get("maxPrincipal"),
         "interestRate_pct":     data.get("interestRatePerPeriod"),
         "minInterestRate_pct":  data.get("minInterestRatePerPeriod"),
         "maxInterestRate_pct":  data.get("maxInterestRatePerPeriod"),
-        "interestType":         data.get("interestType", {}).get("value"),
-        "amortizationType":     data.get("amortizationType", {}).get("value"),
+        "interestType":         (data.get("interestType") or {}).get("value"),
+        "amortizationType":     (data.get("amortizationType") or {}).get("value"),
         "repaymentEvery":       data.get("repaymentEvery"),
-        "repaymentFrequency":   data.get("repaymentFrequencyType", {}).get("value"),
+        "repaymentFrequency":   (data.get("repaymentFrequencyType") or {}).get("value"),
         "numberOfRepayments":   data.get("numberOfRepayments"),
         "charges":              [
             {"chargeId": c.get("id"), "name": c.get("name"), "amount": c.get("amount")}
-            for c in data.get("charges", [])
+            for c in (data.get("charges") or [])
         ],
     }
 
@@ -79,16 +85,20 @@ def list_savings_products():
     Use this before create_savings_account to find a valid productId."""
     print("[Tool] Fetching all savings products...")
     response = fineract_client.execute_get("savingsproducts")
-    if "error" in response:
+    if isinstance(response, dict) and "error" in response:
         return response
-    products = response if isinstance(response, list) else response.get("pageItems", [])
+    if not isinstance(response, (list, dict)):
+        return {"error": "Unexpected response from Fineract when listing savings products."}
+    products = response if isinstance(response, list) else (response.get("pageItems") or [])
+    if not isinstance(products, list):
+        return {"error": "Unexpected response from Fineract when listing savings products."}
     return {
         "savingsProducts": [
             {
                 "productId":                  p.get("id"),
                 "name":                       p.get("name"),
                 "shortName":                  p.get("shortName"),
-                "currency":                   p.get("currency", {}).get("code"),
+                "currency":                   (p.get("currency") or {}).get("code"),
                 "nominalAnnualInterestRate":   p.get("nominalAnnualInterestRate"),
                 "minRequiredOpeningBalance":   p.get("minRequiredOpeningBalance"),
                 "withdrawalFeeForTransfers":   p.get("withdrawalFeeForTransfers"),
@@ -103,25 +113,27 @@ def get_savings_product(product_id: int):
     """Answers: 'Show me the full details for savings product #2' or 'What are the interest rules for this savings account type?'"""
     print(f"[Tool] Fetching savings product #{product_id}...")
     data = fineract_client.execute_get(f"savingsproducts/{product_id}")
-    if "error" in data or not isinstance(data, dict):
+    if not isinstance(data, dict):
+        return {"error": f"Unexpected response from Fineract for savings product #{product_id}."}
+    if "error" in data:
         return data
     return {
         "productId":                    data.get("id"),
         "name":                         data.get("name"),
         "shortName":                    data.get("shortName"),
         "description":                  data.get("description"),
-        "currency":                     data.get("currency", {}).get("code"),
+        "currency":                     (data.get("currency") or {}).get("code"),
         "nominalAnnualInterestRate":     data.get("nominalAnnualInterestRate"),
-        "interestCompoundingPeriod":     data.get("interestCompoundingPeriodType", {}).get("value"),
-        "interestPostingPeriod":         data.get("interestPostingPeriodType", {}).get("value"),
-        "interestCalculationType":       data.get("interestCalculationType", {}).get("value"),
+        "interestCompoundingPeriod":     (data.get("interestCompoundingPeriodType") or {}).get("value"),
+        "interestPostingPeriod":         (data.get("interestPostingPeriodType") or {}).get("value"),
+        "interestCalculationType":       (data.get("interestCalculationType") or {}).get("value"),
         "minRequiredOpeningBalance":     data.get("minRequiredOpeningBalance"),
         "lockinPeriodFrequency":         data.get("lockinPeriodFrequency"),
-        "lockinPeriodFrequencyType":     data.get("lockinPeriodFrequencyType", {}).get("value"),
+        "lockinPeriodFrequencyType":     (data.get("lockinPeriodFrequencyType") or {}).get("value"),
         "withdrawalFeeForTransfers":     data.get("withdrawalFeeForTransfers"),
         "charges":                       [
             {"chargeId": c.get("id"), "name": c.get("name"), "amount": c.get("amount")}
-            for c in data.get("charges", [])
+            for c in (data.get("charges") or [])
         ],
     }
 
