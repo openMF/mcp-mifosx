@@ -490,12 +490,14 @@ def update_loan(
     if len(payload) == 1:
         return {"error": "Provide at least one field to update: principal, months, or product_id."}
 
-    # The one field a partial update cannot leave out: Fineract requires loanType
-    # on every modify. It also applies a changed value, so send the loan's own
-    # type ("accountType.jlg" -> "jlg") rather than a default.
+    # Fineract requires loanType and productId on every modify, even when neither
+    # changes. It also applies a changed value, so send the loan's own type
+    # ("accountType.jlg" -> "jlg") and product rather than defaults.
     loan_type = ((current.get("loanType") or {}).get("code") or "").rsplit(".", 1)[-1]
     if loan_type and loan_type != "invalid":
         payload["loanType"] = loan_type
+    if product_id is None and current.get("loanProductId"):
+        payload["productId"] = current["loanProductId"]
 
     return fineract_client.execute_put(f"loans/{loan_id}", payload)
 
