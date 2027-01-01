@@ -349,13 +349,132 @@ def test_domain_verify_requires_a_field(monkeypatch):
     assert "error" in r and "non-empty" in r["error"]
 
 
-def test_compare_mobile_strips_international_country_code():
+def test_compare_mobile_strips_international_country_code() -> None:
     """'+65 …' international captures normalise to their national form."""
     # Singapore: '+65 8123 4567' (international) == '81234567' (national form)
     assert vf._normalize_mobile("+65 8123 4567") == "81234567"
     assert vf.compare_mobile("+65 8123 4567", ["81234567"])[0] == "MATCH"
-    # domestic numbers pass through unchanged
+    # '+' inside leading punctuation (e.g. '(+65) 8123 4567') is still explicit international
+    assert vf._normalize_mobile("(+65) 8123 4567") == "81234567"
+    assert vf.compare_mobile("(+65) 8123 4567", ["81234567"])[0] == "MATCH"
+    # Hong Kong & Macau (3-digit codes with 8-digit national numbers)
+    assert vf._normalize_mobile("+852 9123 4567") == "91234567"
+    assert vf.compare_mobile("+852 9123 4567", ["91234567"])[0] == "MATCH"
+    assert vf._normalize_mobile("+853 6612 3456") == "66123456"
+    # IDD '00' prefix behaves like '+'
+    assert vf._normalize_mobile("0091 98765 43210") == "9876543210"
+    assert vf.compare_mobile("0091 98765 43210", ["9876543210"])[0] == "MATCH"
+    # bare 12-digit number with recognized E.164 code still strips code
+    assert vf._normalize_mobile("919876543210") == "9876543210"
+    assert vf.compare_mobile("919876543210", ["9876543210"])[0] == "MATCH"
+    # domestic numbers pass through unchanged (including those starting with 65)
     assert vf._normalize_mobile("9876543210") == "9876543210"
+    assert vf._normalize_mobile("6505551234") == "6505551234"
+    # domestic 10-digit numbers starting with 65 do not match Singapore +65
+    assert vf.compare_mobile("6505551234", ["05551234"])[0] == "MISMATCH"
+    assert vf.compare_mobile("6512345678", ["+65 1234 5678"])[0] == "MISMATCH"
+    assert vf.compare_mobile("+65 1234 5678", ["6512345678"])[0] == "MISMATCH"
+    assert vf.compare_mobile("6581234567", ["+65 8123 4567"])[0] == "MISMATCH"
+    # while still matching as a domestic 10-digit number under another explicit '+CC'
+    assert vf.compare_mobile("6512345678", ["+91 6512345678"])[0] == "MATCH"
+    # trailing '+' after digits does not turn a domestic number into international
+    assert vf._normalize_mobile("6505551234+") == "6505551234"
+
+
+def test_compare_mobile_three_digit_country_codes_and_trunk_zero() -> None:
+    """3-digit codes, >10-digit national numbers, Unicode digits, and optional '(0)' trunk match accurately."""
+    assert vf._normalize_mobile("+254 712 345 678") == "712345678"
+    assert vf.compare_mobile("+254 712 345 678", ["0712345678"])[0] == "MATCH"
+    assert vf.compare_mobile("+254 712 345 678", ["712345678"])[0] == "MATCH"
+    assert vf.compare_mobile("0712345678", ["+254 712 345 678"])[0] == "MATCH"
+    assert vf.compare_mobile("+234 801 234 5678", ["08012345678"])[0] == "MATCH"
+    assert vf.compare_mobile("+880 1712 345 678", ["01712345678"])[0] == "MATCH"
+    assert vf.compare_mobile("+977 9841 234567", ["9841234567"])[0] == "MATCH"
+    assert vf.compare_mobile("+1 650 555 1234", ["650-555-1234"])[0] == "MATCH"
+    # bare >10-digit full E.164 sequence still matches its explicit '+CC' form
+    assert vf.compare_mobile("+1 650 555 1234", ["16505551234"])[0] == "MATCH"
+    assert vf.compare_mobile("16505551234", ["+1 650 555 1234"])[0] == "MATCH"
+    # bare 11-digit national number retains raw digits against explicit '+CC' (Brazil +55 vs inferred 32)
+    assert vf.compare_mobile("+55 32987654321", ["32987654321"])[0] == "MATCH"
+    assert vf.compare_mobile("32987654321", ["+55 32987654321"])[0] == "MATCH"
+    # bare-vs-bare preserves national numbers without discarding ambiguous leading digits
+    assert vf.compare_mobile("5532987654321", ["32987654321"])[0] == "MATCH"
+    assert vf.compare_mobile("32987654321", ["5532987654321"])[0] == "MATCH"
+    assert vf.compare_mobile("32987654321", ["987654321"])[0] == "MISMATCH"
+    assert vf.compare_mobile("987654321", ["32987654321"])[0] == "MISMATCH"
+    assert vf._normalize_mobile("32987654321") == "32987654321"
+    # China 11-digit national mobile numbers (+86, 0086, and bare 19812345678)
+    assert vf._normalize_mobile("+86 19812345678") == "19812345678"
+    assert vf._normalize_mobile("19812345678") == "19812345678"
+    assert vf.compare_mobile("+86 19812345678", ["0086 19812345678"])[0] == "MATCH"
+    assert vf.compare_mobile("+86 19812345678", ["19812345678"])[0] == "MATCH"
+    assert vf.compare_mobile("19812345678", ["9812345678"])[0] == "MISMATCH"
+    # Optional '(0)' trunk stripped only directly after a '+' / '00' calling code (incl. Unicode digits)
+    assert vf._normalize_mobile("+44 (0)7123456789") == "7123456789"
+    assert vf.compare_mobile("+44 (0)7123456789", ["7123456789"])[0] == "MATCH"
+    assert vf.compare_mobile("+44 (0)7123456789", ["07123456789"])[0] == "MATCH"
+    assert vf.compare_mobile("(+44) (0)7123456789", ["7123456789"])[0] == "MATCH"
+    assert vf.compare_mobile("+٤٤ (0)7123456789", ["+44 (0)7123456789"])[0] == "MATCH"
+    # Explicit '+CC 0...' strips one trunk '0' only for allowlisted calling codes (+44, +254)
+    assert vf._normalize_mobile("+44 07123456789") == "7123456789"
+    assert vf.compare_mobile("+44 07123456789", ["+447123456789"])[0] == "MATCH"
+    assert vf.compare_mobile("+44 07123456789", ["7123456789"])[0] == "MATCH"
+    assert vf.compare_mobile("+44 07123456789", ["07123456789"])[0] == "MATCH"
+    assert vf.compare_mobile("07123456789", ["+44 07123456789"])[0] == "MATCH"
+    assert vf.compare_mobile("+44 07123456789", ["447123456789"])[0] == "MATCH"
+    assert vf.compare_mobile("+44 07123456789", ["4407123456789"])[0] == "MATCH"
+    assert vf.compare_mobile("+44 007123456789", ["+44 7123456789"])[0] == "MISMATCH"
+    assert vf.compare_mobile("+44 (0) 07123456789", ["+44 7123456789"])[0] == "MISMATCH"
+    assert vf._normalize_mobile("+254 0712345678") == "712345678"
+    assert vf.compare_mobile("+254 0712345678", ["+254712345678"])[0] == "MATCH"
+    assert vf.compare_mobile("+254 0712345678", ["712345678"])[0] == "MATCH"
+    # Unmarked 254 + 9-digit national stays aligned with explicit-prefix policy
+    assert vf._normalize_mobile("254712345678") == "254712345678"
+    assert vf.compare_mobile("254712345678", ["712345678"])[0] == "MISMATCH"
+    assert vf.compare_mobile("712345678", ["254712345678"])[0] == "MISMATCH"
+    # Cote d'Ivoire (+225) keeps significant leading '0' across all comparison paths
+    assert vf.compare_mobile("+225 0712345678", ["+225 712345678"])[0] == "MISMATCH"
+    assert vf.compare_mobile("+225 712345678", ["0712345678"])[0] == "MISMATCH"
+    assert vf.compare_mobile("0712345678", ["+225 712345678"])[0] == "MISMATCH"
+    assert vf.compare_mobile("+225 (0)712345678", ["+225 712345678"])[0] == "MISMATCH"
+    assert vf.compare_mobile("+225 0712345678", ["0712345678"])[0] == "MATCH"
+    # Italy keeps significant leading '0' in both directions
+    assert vf._normalize_mobile("+39 0612345678") == "0612345678"
+    assert vf.compare_mobile("+39 0612345678", ["+39 612345678"])[0] == "MISMATCH"
+    assert vf.compare_mobile("+39 0612345678", ["0612345678"])[0] == "MATCH"
+    assert vf.compare_mobile("+39 0612345678", ["612345678"])[0] == "MISMATCH"
+    assert vf.compare_mobile("+39 612345678", ["0612345678"])[0] == "MISMATCH"
+    assert vf.compare_mobile("0612345678", ["+39 612345678"])[0] == "MISMATCH"
+    assert vf.compare_mobile("+39 0612345678", ["00612345678"])[0] == "MISMATCH"
+    assert vf.compare_mobile("+39 (0)612345678", ["612345678"])[0] == "MISMATCH"
+
+
+def test_compare_mobile_rejects_bogus_prefixes_and_conflicting_codes() -> None:
+    """Unrecognized prefixes are never truncated and differing codes mismatch."""
+    assert vf._normalize_mobile("991234567890") == "991234567890"
+    assert vf.compare_mobile("991234567890", ["1234567890"])[0] == "MISMATCH"
+    assert vf.compare_mobile("+99912345", ["+45 99912345"])[0] == "MISMATCH"
+    assert vf.compare_mobile("+45 99912345", ["+99912345"])[0] == "MISMATCH"
+    assert vf.compare_mobile("+99912345", ["99912345"])[0] == "MISMATCH"
+    assert vf.compare_mobile("+99912345", ["+99912345"])[0] == "MISMATCH"
+    assert vf.compare_mobile("0099912345", ["+45 0099912345"])[0] == "MISMATCH"
+    assert vf.compare_mobile("+44 7123456789", ["+91 7123456789"])[0] == "MISMATCH"
+    assert vf.compare_mobile("+44 7123456789", ["917123456789"])[0] == "MISMATCH"
+    assert vf.compare_mobile("+86 1981234567890123", ["1981234567890123"])[0] == "MISMATCH"
+    # ITU-T calling-code table must stay prefix-free
+    codes: set[str] = set(vf._INTL_PREFIXES)
+    for code in codes:
+        for i in range(1, len(code)):
+            assert code[:i] not in codes, f"{code[:i]!r} is a prefix of {code!r}"
+
+
+def test_verify_fields_skips_whitespace_only_values() -> None:
+    """Whitespace-only extracted fields are ignored rather than degrading VERIFIED."""
+    profile = {"displayName": "Jane Doe", "identifiers": [{"documentKey": "ABC123"}]}
+    r = vf.verify_fields({"full_name": "Jane Doe", "national_id": "   "}, profile)
+    assert r["overall"] == "VERIFIED"
+    assert r["verified"] is True
+    assert list(r["fields"]) == ["full_name"]
 
 
 def test_compare_id_keeps_unicode_digits_significant():
