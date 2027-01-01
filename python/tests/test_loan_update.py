@@ -89,7 +89,7 @@ def test_does_not_guess_a_loan_type_the_loan_does_not_report(pending_loan):
     put.assert_called_once_with("loans/5", {"locale": "en", "principal": "2500", "productId": 17})
 
 
-def test_does_not_guess_a_product_the_loan_does_not_report(pending_loan):
+def test_does_not_guess_a_product_the_loan_does_not_report(pending_loan: dict[str, object]) -> None:
     del pending_loan["loanProductId"]
     with patch.object(fineract_client, "execute_get", return_value=pending_loan), patch.object(
         fineract_client, "execute_put", return_value={"resourceId": 5}
