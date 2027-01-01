@@ -224,7 +224,13 @@ def test_get_savings_product_handles_null_fields() -> None:
     assert result["charges"] == []
 
 
-@pytest.mark.parametrize("tool_fn,key", [(products.list_loan_products.func, "loanProducts"), (products.list_savings_products.func, "savingsProducts")])
+@pytest.mark.parametrize(
+    "tool_fn,key",
+    [
+        (products.list_loan_products.func, "loanProducts"),
+        (products.list_savings_products.func, "savingsProducts"),
+    ],
+)
 def test_list_products_handles_null_page_items(tool_fn: Any, key: str) -> None:
     with patch.object(fineract_client, "execute_get", return_value={"pageItems": None}):
         assert tool_fn() == {key: []}
