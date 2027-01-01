@@ -93,11 +93,11 @@ def _assess_capture(image_path: str) -> Tuple[dict, Optional[bytes]]:
         return {"error": "capture directory not allowed"}, None
     try:
         with open(resolved, "rb") as fh:
-            image_bytes = fh.read()
+            image_bytes = fh.read(_MAX_CAPTURE_BYTES + 1)
         if not image_bytes:
             return {"error": f"{image_path} is empty — capture again"}, None
         if len(image_bytes) > _MAX_CAPTURE_BYTES:
-            return {"error": (f"{image_path} is {len(image_bytes)} bytes; captures over "
+            return {"error": (f"{image_path} exceeds {_MAX_CAPTURE_BYTES} bytes; captures over "
                               f"{_MAX_CAPTURE_BYTES} are rejected before reading")}, None
         gate = assess_image(image_bytes, filename=image_path)
     except IsADirectoryError:

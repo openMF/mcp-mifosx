@@ -12,7 +12,12 @@ synthetic captures whose truth is known by construction. The upload tool is
 tested with a stubbed Fineract adapter — no network.
 """
 
+import builtins
 import io
+import os
+from pathlib import Path
+from types import TracebackType
+from typing import Any, BinaryIO, cast
 
 import pytest
 from PIL import Image, ImageDraw
@@ -178,6 +183,84 @@ def test_validate_capture_root_must_be_configured(tmp_path, monkeypatch):
     monkeypatch.delenv("MIFOSX_CAPTURE_DIR", raising=False)
     r = doc_domain.validate_capture_quality.func(str(tmp_path / "x.png"))
     assert r == {"error": "capture directory not allowed"}
+
+
+def test_validate_oversized_capture_uses_bounded_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An oversized capture stops at _MAX_CAPTURE_BYTES + 1 and reports an exceeded limit."""
+    limit = 1024
+    read_sizes: list[int] = []
+    real_open = builtins.open
+
+    class RecordingFile:
+        def __init__(self, fh: BinaryIO) -> None:
+            self._fh: BinaryIO = fh
+
+        def read(self, size: int = -1) -> bytes:
+            read_sizes.append(size)
+            return self._fh.read(size)
+
+        def __enter__(self) -> "RecordingFile":
+            return self
+
+        def __exit__(
+            self,
+            exc_type: type[BaseException] | None,
+            exc_val: BaseException | None,
+            exc_tb: TracebackType | None,
+        ) -> bool | None:
+            return self._fh.__exit__(exc_type, exc_val, exc_tb)
+
+    def fake_open(
+        path: str | bytes | os.PathLike[str] | os.PathLike[bytes] | int,
+        *args: Any,
+        **kwargs: Any,
+    ) -> RecordingFile:
+        return RecordingFile(cast(BinaryIO, real_open(path, *args, **kwargs)))
+
+    monkeypatch.setenv("MIFOSX_CAPTURE_DIR", str(tmp_path))
+    monkeypatch.setattr(doc_domain, "_MAX_CAPTURE_BYTES", limit)
+    monkeypatch.setattr(builtins, "open", fake_open)
+    p = tmp_path / "big.png"
+    p.write_bytes(b"x" * (limit + 50))
+
+    r = doc_domain.validate_capture_quality.func(str(p))
+    assert read_sizes == [limit + 1]
+    assert r == {"error": f"{p} exceeds {limit} bytes; captures over {limit} are rejected before reading"}
+    assert f"{limit + 1} bytes" not in r["error"]
+    assert f"{limit + 50} bytes" not in r["error"]
+
+
+def test_validate_capture_at_limit_passes_size_guard(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A capture whose byte size equals _MAX_CAPTURE_BYTES is not rejected by the size guard."""
+    payload = _png_bytes(_crisp_text_page())
+    monkeypatch.setenv("MIFOSX_CAPTURE_DIR", str(tmp_path))
+    monkeypatch.setattr(doc_domain, "_MAX_CAPTURE_BYTES", len(payload))
+    p = tmp_path / "exact.png"
+    p.write_bytes(payload)
+
+    r = doc_domain.validate_capture_quality.func(str(p))
+    assert "error" not in r
+    assert r["verdict"] == "PASS"
+
+
+def test_upload_rejects_oversized_capture_without_posting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An oversized capture returns the size error without calling execute_multipart."""
+    limit = 1024
+    calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+
+    def fake_multipart(*args: Any, **kwargs: Any) -> dict[str, int]:
+        calls.append((args, kwargs))
+        return {"resourceId": 99}
+
+    monkeypatch.setenv("MIFOSX_CAPTURE_DIR", str(tmp_path))
+    monkeypatch.setattr(doc_domain, "_MAX_CAPTURE_BYTES", limit)
+    monkeypatch.setattr(doc_domain.fineract_client, "execute_multipart", fake_multipart)
+    p = tmp_path / "huge.png"
+    p.write_bytes(b"x" * (limit + 1))
+
+    r = doc_domain.upload_client_document.func(42, str(p))
+    assert r == {"error": f"{p} exceeds {limit} bytes; captures over {limit} are rejected before reading"}
+    assert calls == []
 
 
 def test_upload_refuses_retake_capture(tmp_path, monkeypatch):
