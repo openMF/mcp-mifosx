@@ -103,3 +103,36 @@ def test_fetch_error_is_preserved():
     with patch.object(fineract_client, "execute_get", return_value=error), patch.object(fineract_client, "execute_put") as put:
         assert update_loan.func(5, principal=2500) == error
     put.assert_not_called()
+
+
+def test_update_and_delete_loan_reject_bool_and_non_finite():
+    import pytest
+
+    from core.validation_engine import ValidationError, validate_input
+    from tools.domains.clients import delete_client, update_client
+    from tools.domains.loans import delete_loan
+
+    with patch.object(fineract_client, "execute_get") as get:
+        assert "error" in update_loan.func(True, principal=1000)
+        assert "error" in update_loan.func(5, principal=True)
+        assert "error" in update_loan.func(5, principal=float("nan"))
+        assert "error" in update_loan.func(5, principal=float("inf"))
+        assert "error" in update_loan.func(5, months=True)
+        assert "error" in update_loan.func(5, product_id=True)
+        assert "error" in delete_loan.func(True)
+        assert "error" in update_client.func(True, firstname="Ada")
+        assert "error" in delete_client.func(True)
+    get.assert_not_called()
+
+    for args in [
+        ("update_existing_loan", {"loanId": True}),
+        ("update_existing_loan", {"loanId": 5, "principal": float("nan")}),
+        ("update_existing_loan", {"loanId": 5, "months": False}),
+        ("create_new_charge", {"name": "   ", "amount": 10}),
+        ("create_new_charge", {"name": "Fee", "amount": True}),
+        ("create_new_charge", {"name": "Fee", "amount": float("inf")}),
+        ("update_existing_charge", {"chargeId": True}),
+        ("update_existing_charge", {"chargeId": 1, "amount": float("nan")}),
+    ]:
+        with pytest.raises(ValidationError):
+            validate_input(*args)
