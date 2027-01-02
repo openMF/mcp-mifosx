@@ -123,10 +123,10 @@ func (r *Registry) registerTools(defs []BaseToolDef) {
 				}
 
 				if p.IsPathVar {
-					endpoint = strings.Replace(endpoint, "%v", fmt.Sprintf("%v", val), 1)
+					endpoint = strings.Replace(endpoint, "%v", FormatArgValue(val), 1)
 				}
 				if p.IsQueryVar {
-					queryParams[p.Name] = fmt.Sprintf("%v", val)
+					queryParams[p.Name] = FormatArgValue(val)
 				}
 				if p.IsBodyVar {
 					body[p.Name] = val
@@ -158,19 +158,19 @@ func (r *Registry) registerTools(defs []BaseToolDef) {
 
 			msgPrefix := fmt.Sprintf("SUCCESS: Executed %s.", d.Name)
 			if lId, ok := body["loanId"]; ok {
-				msgPrefix += fmt.Sprintf(" Loan ID: %v.", lId)
+				msgPrefix += fmt.Sprintf(" Loan ID: %s.", FormatArgValue(lId))
 			} else if lId, ok := args["loanId"]; ok {
-				msgPrefix += fmt.Sprintf(" Loan ID: %v.", lId)
+				msgPrefix += fmt.Sprintf(" Loan ID: %s.", FormatArgValue(lId))
 			}
 			if cId, ok := body["clientId"]; ok {
-				msgPrefix += fmt.Sprintf(" Client ID: %v.", cId)
+				msgPrefix += fmt.Sprintf(" Client ID: %s.", FormatArgValue(cId))
 			} else if cId, ok := args["clientId"]; ok {
-				msgPrefix += fmt.Sprintf(" Client ID: %v.", cId)
+				msgPrefix += fmt.Sprintf(" Client ID: %s.", FormatArgValue(cId))
 			}
 			if sId, ok := body["savingsId"]; ok {
-				msgPrefix += fmt.Sprintf(" Savings ID: %v.", sId)
+				msgPrefix += fmt.Sprintf(" Savings ID: %s.", FormatArgValue(sId))
 			} else if sId, ok := args["savingsId"]; ok {
-				msgPrefix += fmt.Sprintf(" Savings ID: %v.", sId)
+				msgPrefix += fmt.Sprintf(" Savings ID: %s.", FormatArgValue(sId))
 			}
 
 			return mcp.NewToolResultText(fmt.Sprintf("%s Result: %s", msgPrefix, string(respData))), nil

@@ -88,13 +88,13 @@ func (r *Registry) RegisterBulkTools() {
 						}
 
 						if idVal != nil {
-							endpoint = strings.Replace(endpoint, "%v", fmt.Sprintf("%v", idVal), 1)
+							endpoint = strings.Replace(endpoint, "%v", FormatArgValue(idVal), 1)
 						}
 					}
 
 					if def.Method == "GET" {
 						for k, v := range p {
-							queryParams[k] = fmt.Sprintf("%v", v)
+							queryParams[k] = FormatArgValue(v)
 						}
 					} else {
 						for k, v := range p {
@@ -271,12 +271,13 @@ func (r *Registry) GetNativeBulkToolDefs() []BaseToolDef {
 					wg.Add(1)
 					go func(idx int, id interface{}) {
 						defer wg.Done()
-						endpoint := fmt.Sprintf("clients/%v/charges", id)
+						idStr := FormatArgValue(id)
+						endpoint := fmt.Sprintf("clients/%s/charges", idStr)
 						respData, err := r.Fineract.DoRequest("POST", endpoint, body, nil)
 						
 						mu.Lock()
 						if err != nil {
-							results[idx] = fmt.Sprintf(`{"clientId": %v, "error": "%v"}`, id, err)
+							results[idx] = fmt.Sprintf(`{"clientId": %s, "error": "%v"}`, idStr, err)
 						} else {
 							results[idx] = string(respData)
 						}
@@ -325,6 +326,7 @@ func (r *Registry) GetNativeBulkToolDefs() []BaseToolDef {
 						defer func() { <-sem }()
 
 						loanId := p["loanId"]
+						loanIdStr := FormatArgValue(loanId)
 						amountRaw := p["amount"]
 						date := p["transactionDate"]
 
@@ -335,7 +337,7 @@ func (r *Registry) GetNativeBulkToolDefs() []BaseToolDef {
 						amount, err := FormatAmount(amountRaw)
 						if err != nil {
 							mu.Lock()
-							results[idx] = fmt.Sprintf(`{"loanId": %v, "error": "Invalid amount: %v"}`, loanId, err)
+							results[idx] = fmt.Sprintf(`{"loanId": %s, "error": "Invalid amount: %v"}`, loanIdStr, err)
 							mu.Unlock()
 							return
 						}
@@ -347,12 +349,12 @@ func (r *Registry) GetNativeBulkToolDefs() []BaseToolDef {
 							"locale":          "en",
 						}
 						
-						endpoint := fmt.Sprintf("loans/%v/transactions?command=repayment", loanId)
+						endpoint := fmt.Sprintf("loans/%s/transactions?command=repayment", loanIdStr)
 						respData, err := r.Fineract.DoRequest("POST", endpoint, body, nil)
 						
 						mu.Lock()
 						if err != nil {
-							results[idx] = fmt.Sprintf(`{"loanId": %v, "error": "%v"}`, loanId, err)
+							results[idx] = fmt.Sprintf(`{"loanId": %s, "error": "%v"}`, loanIdStr, err)
 						} else {
 							results[idx] = string(respData)
 						}
