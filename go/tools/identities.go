@@ -59,7 +59,7 @@ func (r *Registry) RegisterNativeIdentityTools() {
 					return mcp.NewToolResultError("Arguments must be a JSON object"), nil
 				}
 
-				clientId := fmt.Sprintf("%v", args["clientId"])
+				clientId := FormatArgValue(args["clientId"])
 				dtId := args["documentTypeId"]
 				key, _ := args["documentKey"].(string)
 				desc, _ := args["description"].(string)
@@ -107,8 +107,8 @@ func (r *Registry) RegisterNativeIdentityTools() {
 					return mcp.NewToolResultError("Arguments must be a JSON object"), nil
 				}
 
-				clientId := fmt.Sprintf("%v", args["clientId"])
-				idId := fmt.Sprintf("%v", args["identifierId"])
+				clientId := FormatArgValue(args["clientId"])
+				idId := FormatArgValue(args["identifierId"])
 
 				getEndpoint := fmt.Sprintf("clients/%s/identifiers/%s", clientId, idId)
 				existingData, err := r.Fineract.DoRequest("GET", getEndpoint, nil, nil)
@@ -133,9 +133,11 @@ func (r *Registry) RegisterNativeIdentityTools() {
 					payload["documentTypeId"] = v
 					hasChange = true
 				}
-				if v, ok := args["documentKey"]; ok && fmt.Sprintf("%v", v) != "" {
-					payload["documentKey"] = fmt.Sprintf("%v", v)
-					hasChange = true
+				if v, ok := args["documentKey"]; ok && v != nil {
+					if dk := FormatArgValue(v); dk != "" {
+						payload["documentKey"] = dk
+						hasChange = true
+					}
 				}
 				if v, ok := args["description"]; ok && fmt.Sprintf("%v", v) != "" {
 					payload["description"] = fmt.Sprintf("%v", v)
