@@ -1,4 +1,5 @@
 import math
+from decimal import Decimal
 from typing import Any, Dict
 
 
@@ -93,6 +94,10 @@ def validate_input(tool_name: str, params: Dict[str, Any]) -> None:
         _require_non_blank_str(params, "currencyCode")
         _require_journal_entry_items(params, "credits")
         _require_journal_entry_items(params, "debits")
+        total_debits = sum((Decimal(str(item["amount"])) for item in params["debits"]), Decimal("0"))
+        total_credits = sum((Decimal(str(item["amount"])) for item in params["credits"]), Decimal("0"))
+        if total_debits != total_credits:
+            raise ValidationError(f"debits ({total_debits}) and credits ({total_credits}) don't match")
 
     if tool_name == "deposit":
         _require_positive_number(params, "amount")

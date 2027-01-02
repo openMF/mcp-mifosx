@@ -212,3 +212,30 @@ def test_rest_endpoint_rejects_invalid_items(bad_credits: list) -> None:
         response = TestClient(api_server.app).post("/api/accounting/journal-entries", json=body)
     assert response.status_code == 422
     post.assert_not_called()
+
+
+def test_domain_tool_rejects_unbalanced_entries() -> None:
+    credits = [{"glAccountId": 1, "amount": 100}]
+    debits = [{"glAccountId": 2, "amount": 90}]
+    with patch.object(fineract_client, "execute_post") as post:
+        result = accounting.create_journal_entry.func(1, "12 December 2026", credits, debits, "USD")
+    post.assert_not_called()
+    assert "don't match" in result["error"]
+
+
+def test_mcp_tool_rejects_unbalanced_multiline_entries() -> None:
+    credits = [{"glAccountId": 1, "amount": 60}, {"glAccountId": 3, "amount": 40}]
+    debits = [{"glAccountId": 2, "amount": 50}, {"glAccountId": 4, "amount": 45}]
+    with patch.object(fineract_client, "execute_post") as post:
+        result = _call(officeId=1, date="12 December 2026", credits=credits, debits=debits, currencyCode="USD")
+    post.assert_not_called()
+    assert "don't match" in result["error"]
+
+
+def test_journal_entry_accepts_decimal_balanced_multiline_entries() -> None:
+    credits = [{"glAccountId": 1, "amount": 0.1}, {"glAccountId": 3, "amount": 0.2}]
+    debits = [{"glAccountId": 2, "amount": 0.3}]
+    with patch.object(fineract_client, "execute_post", return_value={"transactionId": "MAN_DEC"}) as post:
+        result = accounting.create_journal_entry.func(1, "12 December 2026", credits, debits, "USD")
+    assert result == {"transactionId": "MAN_DEC"}
+    post.assert_called_once()

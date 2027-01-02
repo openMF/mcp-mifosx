@@ -5,6 +5,7 @@
 
 import logging
 import math
+from decimal import Decimal
 
 from langchain_core.tools import tool
 
@@ -87,6 +88,10 @@ def create_journal_entry(office_id: int, date: str, credits: list, debits: list,
     debits_err = _validate_journal_items(debits, "debit")
     if debits_err:
         return debits_err
+    total_debits = sum((Decimal(str(item["amount"])) for item in debits), Decimal("0"))
+    total_credits = sum((Decimal(str(item["amount"])) for item in credits), Decimal("0"))
+    if total_debits != total_credits:
+        return {"error": f"debits ({total_debits}) and credits ({total_credits}) don't match."}
     logger.info("[Tool] Creating Journal Entry...")
     payload = {
         "officeId": office_id,
